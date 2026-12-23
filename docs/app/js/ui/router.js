@@ -470,7 +470,7 @@ export class RouterWorkspace {
       const tp = parseToolpath(res.gcode);
       const est = estimateToolpath(tp, this.device);
       const g = cam.routerGcode(res.chains, O, this.device, { name, estimate: formatDuration(est.seconds) });
-      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: O.tool, warnings: res.warnings, O };
+      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: O.tool, warnings: res.warnings, O, chains: res.chains, srcName: name };
       this.viewer.setJob({ tp, stock: this.job.stock, tool: O.tool, bed: this.bedSize() }, { keepView: !this.firstView });
       this.firstView = false;
       this.afterJob();
@@ -564,6 +564,7 @@ export class RouterWorkspace {
     else this.app.ctl.jog(dx * this.jogStep, dy * this.jogStep, 0, +J.feed || 1500);
   }
   async spindle(on) {
+    if (cam.spindleMode(this.device) === 'hand') { toast('Your spindle is set to be switched on and off by hand (Router settings).', 'info', 6000); return; }
     if (on && !(await confirmDialog('Start the spindle?', 'The bit will start spinning. Keep hands and loose clothing clear, and wear eye protection.', 'Start spindle', true))) return;
     this.app.ctl.spindle(on, +this.rpmIn.value || this.O.rpm);
   }
@@ -659,7 +660,7 @@ export class RouterWorkspace {
     if (this.app.mode !== 'router') return;
     if (info.aborted && info.error) this.explainJobError(info.error);
     else if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
-    else toast(`Carving finished in ${formatDuration(info.elapsed)}`, 'ok', 8000);
+    else toast(`Carving finished in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off.' : ''}`, 'ok', 8000);
     this.refresh();
   }
   startJob() {
@@ -667,7 +668,8 @@ export class RouterWorkspace {
     if (!j) return;
     try {
       this.stopPlay();
-      ctl.startJob(j.gcode, { name: j.name, estimate: j.est.seconds, stopOnError: true });
+      const gcode = j.fromFile ? cam.adaptSpindle(j.gcode, cam.spindleMode(this.device)) : j.gcode;
+      ctl.startJob(gcode, { name: j.name, estimate: j.est.seconds, stopOnError: true });
       this.liveJob = j;
       this.viewer.setIndex(1);
       powerBlock(true);
@@ -698,6 +700,7 @@ export class RouterWorkspace {
   /** The controller refused a line: say which one, what the machine replied, and what usually fixes it. */
   explainJobError(e) {
     const code = +(/error:\s*(\d+)/i.exec(e.error || '') || [])[1];
+    if (cam.isSpindleLine(e.line) && /M0?[34]|^S/i.test(e.line) && code !== 9) return this.spindleRefused(e);
     const hint = {
       1: 'The line arrived garbled. In Router settings set Sending to "One line at a time (safest)" and try again.',
       2: 'The line arrived garbled. In Router settings set Sending to "One line at a time (safest)" and try again.',
@@ -726,11 +729,50 @@ export class RouterWorkspace {
     if (ctl.state === 'Alarm') { alertDialog('The machine is locked', 'Click Home, or Unlock if it has no limit switches, then Carve.'); return; }
     if (/^(Hold|Door|Sleep)$/.test(ctl.state)) { alertDialog('The machine is not ready', `It reports "${ctl.state}". ${ctl.state === 'Hold' ? 'Click Pause to resume it, or Reset.' : ctl.state === 'Door' ? 'Close the safety door.' : 'Wait until it shows Idle.'} Then Carve.`); return; }
     const danger = this.job.fromFile ? [] : (this.checks || []).filter(c => c.level === 'danger');
+    if (cam.spindleMode(this.device) === 'hand') {
+      if (!(await confirmDialog('Switch the spindle on', `Beaver does not start your spindle. Switch it on now (${Math.round(+(this.job.O || this.O).rpm || 0)} rpm), then click Start carving.`, 'Start carving'))) return;
+      if (!ctl.transport || ctl.job || ctl.state === 'Alarm') return;
+    }
     if (danger.length) toast('⛔ ' + danger.map(c => c.msg).join(' '), 'warn', 9000);
     this.startJob();
   }
   /** Optional step-by-step setup (Machine menu). */
   guide() { new CarveWizard(this).open(); }
+
+  /** The controller refused the spindle command: nothing was cut. Offer the two other ways to run the spindle. */
+  spindleRefused(e) {
+    const hadSpeed = /S[\d.]/i.test(e.line);
+    const body = h('div', {},
+      h('p', { class: 'msg' }, `Your machine refused line ${e.n}, `, h('b', {}, e.line), `, the command that starts the spindle. Nothing was cut: the bit stopped at the safe height.`),
+      h('p', { class: 'msg muted' }, `Machine reply: ${e.error}`),
+      h('p', { class: 'msg' }, hadSpeed
+        ? 'Some controllers only switch the spindle on and off, without a speed. Others leave the spindle to its own switch. Choose one and Beaver starts the carve again. With "M3", Beaver waits a few seconds for the spindle to speed up before the bit moves: if it does not spin, click Stop.'
+        : 'Your controller does not start the spindle from G-code. If the spindle has its own switch, Beaver can leave it to you:'));
+    const again = async mode => {
+      this.setSpindleMode(mode);
+      // the stop that followed the refusal resets and unlocks the controller: let it finish first
+      const ctl = this.app.ctl, t0 = performance.now();
+      await new Promise(r => setTimeout(r, 400));
+      while (ctl.transport && ctl.state !== 'Idle' && performance.now() - t0 < 8000) await new Promise(r => setTimeout(r, 150));
+      this.carve();
+    };
+    modal({
+      title: 'The machine refused the spindle command', width: 520, body,
+      buttons: [
+        { label: 'Close', left: true },
+        ...(hadSpeed ? [{ label: 'Try "M3" without a speed', onClick: () => { again('onoff'); } }] : []),
+        { label: 'I switch the spindle on myself', primary: true, onClick: () => { again('hand'); } },
+      ],
+    });
+  }
+  /** Change how the spindle is started, save it, and rewrite the current job's G-code to match. */
+  setSpindleMode(mode) {
+    this.app.setRouterDevice({ ...this.device, spindle: mode });
+    const j = this.job;
+    if (j && !j.fromFile && j.chains) j.gcode = cam.routerGcode(j.chains, j.O, this.device, { name: j.srcName, estimate: formatDuration(j.est.seconds) }).text;
+    const label = { speed: 'Beaver starts the spindle at the set speed', onoff: 'Beaver starts the spindle with "M3" (no speed)', hand: 'You switch the spindle on and off yourself' }[mode];
+    toast(`${label}. You can change this in Router settings.`, 'info', 7000);
+  }
 
   // ============================================================ settings
   deviceSettings() {
@@ -745,7 +787,8 @@ export class RouterWorkspace {
       { key: 'homeOnConnect', label: 'Home when connecting', type: 'check', show: o => o.homing },
       { type: 'heading', label: 'Spindle and controller' },
       { key: 'spindleMaxRpm', label: 'Spindle top speed (rpm)', type: 'number', min: 100, int: true },
-      { key: 'sMax', label: 'S value at top speed ($30)', type: 'number', min: 1, int: true },
+      { key: 'spindle', label: 'Spindle on/off', type: 'select', options: cam.SPINDLE_MODES },
+      { key: 'sMax', label: 'S value at top speed ($30)', type: 'number', min: 1, int: true, show: o => o.spindle !== 'hand' && o.spindle !== 'onoff' },
       { key: 'baud', label: 'Baud rate', type: 'select', numeric: true, options: [[115200, '115200'], [250000, '250000'], [57600, '57600'], [9600, '9600']] },
       { key: 'transfer', label: 'Sending', type: 'select', options: { buffered: 'Buffered (fast)', sync: 'One line at a time (safest)' } },
       { key: 'rxBuffer', label: 'Controller buffer (bytes)', type: 'number', int: true, min: 16, max: 1024 },

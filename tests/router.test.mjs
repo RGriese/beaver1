@@ -347,6 +347,37 @@ test('a refused line: harmless defaults are skipped, anything else stops with th
   }
 });
 
+test('spindle modes: M3 S…, plain M3, or switched by hand; opened files are adapted', async () => {
+  const O = job({ op: 'pocket', depth: 1, passDepth: 1, tool: { type: 'flat', dia: 3.175 } });
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [15, 5], [15, 12], [5, 12]] }] }, O, device, { name: 'p' });
+  const code = mode => cam.routerGcode(r.chains, O, { ...device, spindle: mode }).lines.filter(l => !l.startsWith('('));
+  const sp = mode => code(mode).filter(l => /^(M[345]|G4)\b/.test(l));
+  assert.match(sp('speed')[0], /^M3 S\d+$/); assert.equal(sp('speed').at(-1), 'M5');
+  assert.deepEqual(sp('onoff').filter(l => l.startsWith('M')), ['M3', 'M5']);
+  assert.deepEqual(sp('hand'), [], 'no spindle commands and no spin-up wait');
+  assert.equal(code('speed').length - code('hand').length, 3, 'only M3, G4 and M5 differ');
+  assert.equal(cam.spindleMode({}), 'speed', 'old saved settings keep M3 S…');
+  // an opened .nc file
+  const file = 'G21\nM3 S675 (spindle)\nG4 P2\nS500 M3\nG1 X10 F600 M3 S400\nM05\nM30\n';
+  assert.equal(cam.adaptSpindle(file, 'speed'), file);
+  assert.equal(cam.adaptSpindle(file, 'onoff'), 'G21\nM3 (spindle)\nG4 P2\nM3\nG1 X10 F600 M3\nM05\nM30\n');
+  assert.equal(cam.adaptSpindle(file, 'hand'), 'G21\nG4 P2\nG1 X10 F600\nM30\n');
+  assert.ok(cam.isSpindleLine('M3 S675') && cam.isSpindleLine('M3') && cam.isSpindleLine('S500 M3') && !cam.isSpindleLine('G1 X1 M3'));
+  // a controller that refuses "M3 S…": the job stops on line 6 before any cut; plain M3 then runs to the end
+  for (const [mode, reject] of [['onoff', /^M3 S/], ['hand', /^M[35]\b/]]) {
+    const { sim, ctl } = await connect({ speed: 300, reject });
+    try {
+      const run = async gcode => { const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true })); ctl.startJob(gcode, { name: 'p', stopOnError: true }); return done; };
+      const first = await run(r.gcode);
+      assert.ok(first.aborted); assert.equal(first.error.n, 6); assert.match(first.error.line, /^M3 S\d+$/);
+      await settle(ctl); if (ctl.state === 'Alarm') { ctl.unlock(); await settle(ctl); }
+      const second = await run(cam.routerGcode(r.chains, O, { ...device, spindle: mode }).text);
+      assert.ok(!second.aborted, mode + ': ' + second.reason);
+      assert.equal(second.errors, 0);
+    } finally { await ctl.disconnect(); }
+  }
+});
+
 test('multiple passes: equal step-downs, automatic or a chosen number of passes', () => {
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11 }), { passes: 3, each: 1 });
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11, passMode: 'count', passes: 6 }), { passes: 6, each: 0.5 });

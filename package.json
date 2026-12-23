@@ -1,7 +1,7 @@
 {
   "name": "beaver",
   "productName": "Beaver",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Laser and CNC router software for the AtomStack C4 Pro: image to .nc G-code, 3D toolpath preview and machine control",
   "main": "electron/main.cjs",
   "type": "module",

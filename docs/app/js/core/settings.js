@@ -79,7 +79,7 @@ export const DEVICE_PRESETS = {
   'atomstack-c4pro-router': {
     preset: 'atomstack-c4pro-router', kind: 'router', name: 'AtomStack C4 Pro (CNC router)',
     width: 400, height: 400, zTravel: 60, origin: 'bl', // usable work area 400 x 400 mm
-    baud: 115200, dialect: 'legacy', sMax: 1000, spindleMaxRpm: 12000,
+    baud: 115200, dialect: 'legacy', sMax: 1000, spindleMaxRpm: 12000, spindle: 'speed',
     rapid: 2000, maxSpeed: 2000, zRate: 600, accel: 300, zAccel: 100,
     homing: true, homeOnConnect: false, unlockAfterStop: true,
     transfer: 'buffered', rxBuffer: 120, statusInterval: 250,

@@ -741,6 +741,26 @@ const ascii = s => String(s).replace(/\s*\(/g, ' - ').replace(/\)/g, '').replace
  * Write conservative GRBL G-code: every motion line carries its G word, comments in (), no arcs,
  * no canned cycles, no tool changes. Z0 = top of material.
  */
+/** How the controller starts the spindle. Some controllers refuse "M3 S…"; some spindles have their own switch. */
+export const SPINDLE_MODES = {
+  speed: 'Beaver starts it at the set speed (M3 S…)',
+  onoff: 'Beaver starts it, no speed (M3 only)',
+  hand: 'I switch it on and off myself',
+};
+export const spindleMode = device => SPINDLE_MODES[device?.spindle] ? device.spindle : 'speed';
+/** True for a line that only switches the spindle (M3/M4/M5, with or without S), or sets S alone. */
+export const isSpindleLine = line => /^(M0?[345](\s*S[\d.]+)?|S[\d.]+(\s*M0?[345])?)$/i.test(String(line).replace(/\s+/g, ' ').trim());
+/** Make G-code from elsewhere (an opened .nc file) suit the spindle mode. */
+export function adaptSpindle(text, mode) {
+  if (mode !== 'onoff' && mode !== 'hand') return text;
+  return String(text).split(/\r?\n/).flatMap(l => {
+    const code = l.replace(/\(.*?\)|;.*$/g, '').trim();
+    if (!/\bM0?[345]\b/i.test(code)) return [l];
+    if (mode === 'hand') return isSpindleLine(code) ? [] : [code.replace(/\bM0?[345]\b/ig, '').replace(/\bS[\d.]+/ig, '').trim()].filter(Boolean);
+    return [l.replace(/(\bM0?[34]\b[^S(;]*?)\s*S[\d.]+/i, '$1').replace(/\bS[\d.]+\s*(M0?[34]\b)/i, '$1').trim()];
+  }).join('\n');
+}
+
 export function routerGcode(chains, O, device = {}, meta = {}) {
   const [ox, oy] = originOffset(O);
   const safe = Math.max(0.5, +O.safeZ || 5);
@@ -758,9 +778,11 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   else L.push(O.op === 'relief' ? `(Roughing step-down ${fmt(+O.passDepth || 0)} mm, then one finishing pass)` : `(${depthLevels(O.depth, O.passDepth).length} passes, ${fmt(+O.passDepth || Math.abs(O.depth))} mm deep each)`);
   L.push(`(X0 Y0 = ${ascii(ORIGINS[O.origin] || ORIGINS.material)}. Z0 = top of material.)`);
   if (meta.estimate) L.push(`(Estimated time ${ascii(meta.estimate)})`);
+  const mode = spindleMode(device);
+  if (mode === 'hand') L.push(`(Spindle: switch it on by hand before starting, ${Math.round(rpm)} rpm)`);
   L.push('G21', 'G90', 'G17', 'G94');
   L.push(`G0 Z${fmt(safe)}`);
-  if (rpm > 0) { L.push(`M3 S${S}`); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
+  if (rpm > 0 && mode !== 'hand') { L.push(mode === 'onoff' ? 'M3' : `M3 S${S}`); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
   let cx = null, cy = null, cz = safe, lastF = null;
   const g1 = (x, y, z) => {
     const dxy = cx === null ? 0 : Math.hypot(x - cx, y - cy);
@@ -787,7 +809,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
     for (let k = 1; k < ch.pts.length; k++) g1(ch.pts[k][0] + ox, ch.pts[k][1] + oy, ch.pts[k][2]);
   }
   L.push(`G0 Z${fmt(safe)}`);
-  if (rpm > 0) L.push('M5');
+  if (rpm > 0 && mode !== 'hand') L.push('M5');
   if (device.returnToOrigin !== false) L.push('G0 X0 Y0');
   L.push('M30');
   return { text: L.join('\n') + '\n', lines: L };
