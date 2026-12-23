@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="beaver-version" content="0.2.1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Beaver</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1e2126">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="css/app.css">
+  <script src="vendor/clipper.js"></script>
+</head>
+<body>
+  <div id="app">
+    <nav id="menubar" class="menubar"></nav>
+    <div id="toolbar" class="toolbar"></div>
+    <div id="numbar" class="numbar"></div>
+    <div id="main">
+      <div id="toolbox" class="toolbox"></div>
+      <div id="canvas-wrap">
+        <div class="ruler-corner"></div>
+        <canvas id="ruler-x"></canvas>
+        <canvas id="ruler-y"></canvas>
+        <canvas id="canvas" tabindex="0"></canvas>
+      </div>
+      <div id="splitter" title="Drag to resize"></div>
+      <aside id="right">
+        <section id="cuts" class="panel"></section>
+        <section class="panel tabs-panel">
+          <div class="tabs" id="tabs"></div>
+          <div class="tab-body" id="tab-laser"></div>
+          <div class="tab-body" id="tab-move"></div>
+          <div class="tab-body" id="tab-console"></div>
+          <div class="tab-body" id="tab-library"></div>
+          <div class="tab-body" id="tab-shape"></div>
+        </section>
+      </aside>
+    </div>
+    <div id="router" class="router"></div>
+    <div id="palette" class="palette"></div>
+    <footer id="statusbar" class="statusbar"></footer>
+  </div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

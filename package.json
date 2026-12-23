@@ -14,7 +14,8 @@
     "dist:zip": "electron-builder --win zip",
     "dist:win": "node tools/build-win.mjs",
     "dist:mac": "node tools/build-mac.mjs",
-    "build:web": "node tools/build-web.mjs"
+    "build:web": "node tools/build-web.mjs",
+    "build:pages": "node tools/build-web.mjs --out docs/app"
   },
   "build": {
     "appId": "app.beaver.cnc",

@@ -15,7 +15,7 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 | Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.1-mac.dmg**: open it and drag Beaver onto Applications |
 | Windows, without installing | **Beaver-0.2.1-portable.exe**: runs from anywhere, e.g. a USB stick |
 
-Prefer not to install anything? Use the [web version](#web-version-open-in-a-browser-share-by-email) in Chrome or Edge. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
+Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
 ## CNC router mode
 
@@ -163,14 +163,22 @@ The finished disk shows Beaver next to an Applications link, laid out by `build/
 
 ### Web version (open in a browser, share by email)
 
-Beaver also runs as a web page, so you can email a link instead of an installer. In **Google Chrome or Microsoft Edge on a computer** it does everything the desktop app does, including connecting to the C4 Pro over USB. Other browsers, phones and tablets can design, preview and save `.nc` files and use the Simulator, but cannot control the machine.
+Beaver also runs as a web page, so you can email a link instead of an installer: **<https://rgriese.github.io/beaver1/app/>**. In **Google Chrome or Microsoft Edge on a computer** it does everything the desktop app does, including connecting to the C4 Pro over USB. Other browsers, phones and tablets can design, preview and save `.nc` files and use the Simulator, but cannot control the machine.
 
 - Designs, settings and the material library are saved in each person's own browser. Nothing is uploaded.
 - After the first visit it also works offline. In Chrome or Edge, the install icon in the address bar adds Beaver to the Start menu or Dock like a normal app.
 - Keep the Beaver tab open while a carve runs: closing it stops the machine. Beaver keeps the screen awake during a job and asks before the tab is closed.
 - The first time you click **Connect**, the browser lists the serial ports: pick the C4 Pro (often `USB-SERIAL CH340`). After that Beaver reuses it.
 
-To build and publish it on [Firebase Hosting](https://firebase.google.com/docs/hosting) (Google, free plan):
+The copy on GitHub Pages lives in `docs/app`. After changing anything in `src/`, rebuild it and commit the result:
+
+```bash
+node tools/build-web.mjs --out docs/app
+```
+
+GitHub Pages serves the `docs` folder of `main` (Settings → Pages → Deploy from a branch → main, /docs): `docs/index.html` is the download page and `docs/app/` the web version.
+
+To publish it on [Firebase Hosting](https://firebase.google.com/docs/hosting) (Google, free plan) instead:
 
 ```bash
 node tools/build-web.mjs

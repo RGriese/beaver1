@@ -1,0 +1,813 @@
+// CNC Router workspace — a simple, guided way to carve pictures on the AtomStack C4 Pro:
+// pick material + bit, open a picture, choose what to carve, check the 3D preview, then the
+// Carve wizard walks through clamping, homing, zeroing X/Y/Z and starting the job.
+import { h, icon, iconButton, modal, toast, form, confirmDialog, alertDialog, fmtNum, debounce } from './dom.js';
+import * as cam from '../core/cam.js';
+import { parseToolpath, estimateToolpath } from '../core/gcode3d.js';
+import { formatDuration } from '../core/estimate.js';
+import { importSVG } from '../core/svg.js';
+import { importDXF } from '../core/dxf.js';
+import { worldPolys } from '../core/shapes.js';
+import { toGray, loadImageElement } from '../core/image.js';
+import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice } from '../core/settings.js';
+import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
+import { SimulatorTransport } from '../machine/simulator.js';
+import { SerialTransport } from '../machine/transport.js';
+import { createViewer } from './viewer3d.js';
+
+const PICTURE_EXT = ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp'];
+const OPEN_FILTERS = [{ name: 'Pictures and drawings', extensions: [...PICTURE_EXT, 'svg', 'dxf'] }, { name: 'All files', extensions: ['*'] }];
+const NC_FILTERS = [{ name: 'G-code for CNC (.nc)', extensions: ['nc'] }];
+const RUN_FILTERS = [{ name: 'G-code', extensions: ['nc', 'gcode', 'gc', 'ngc', 'tap', 'txt'] }, { name: 'All files', extensions: ['*'] }];
+
+const OP_INFO = {
+  relief: { title: '3D carving', text: 'Dark areas are carved deeper — great for photos, logos with shading and lithophane-style reliefs.', bit: 'ball-3175', depth: 3 },
+  pocket: { title: 'Carve out', text: 'Clears the dark areas to a flat depth, like a sign or an inlay pocket.', bit: 'flat-3175', depth: 2 },
+  outline: { title: 'Engrave lines', text: 'Follows the outlines of the dark areas, like drawing with the bit.', bit: 'v60', depth: 1 },
+  outside: { title: 'Cut out', text: 'Cuts the shape out of the material along the outside, with tabs to hold it.', bit: 'flat-3175', depth: null },
+  inside: { title: 'Cut inside', text: 'Cuts along the inside of the outlines, e.g. to cut holes.', bit: 'flat-3175', depth: null },
+};
+
+export class RouterWorkspace {
+  constructor(app, el) {
+    this.app = app;
+    this.el = el;
+    this.O = mergeDefaults(cam.defaultCam(), loadJSON('routerCam', {}));
+    this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
+    this.job = null;           // { name, gcode, tp, est, stock, tool, warnings, fromFile }
+    this.genToken = 0;
+    this.build();
+    this.regenerate = debounce(() => this.generate(), 450);
+    app.ctl.addEventListener('status', e => this.onStatus(e.detail));
+    app.ctl.addEventListener('job', e => this.onJob(e.detail));
+    app.ctl.addEventListener('jobdone', e => this.onJobDone(e.detail));
+    app.ctl.addEventListener('connection', () => this.refresh());
+    app.ctl.addEventListener('firmware', () => this.refresh());
+    app.ctl.addEventListener('notice', e => { if (app.mode === 'router') alertDialog('Machine', e.detail.msg); });
+    this.refresh();
+  }
+  get device() { return this.app.routerDevice; }
+  save() { saveJSON('routerCam', this.O); }
+
+  // ============================================================ layout
+  build() {
+    this.left = h('aside', { class: 'rt-left' });
+    this.center = h('section', { class: 'rt-center' });
+    this.right = h('aside', { class: 'rt-right' });
+    this.el.replaceChildren(this.left, this.center, this.right);
+    this.buildLeft();
+    this.buildCenter();
+    this.buildRight();
+  }
+
+  buildLeft() {
+    const O = this.O, app = this.app;
+    const step = (n, title, ...body) => h('section', { class: 'rt-step' }, h('div', { class: 'rt-step-head' }, h('span', { class: 'rt-num' }, String(n)), h('span', {}, title)), ...body);
+    // 1. material
+    const matForm = form([
+      { key: 'material', label: 'Material', type: 'select', options: cam.materialOptions() },
+      { type: 'heading', label: 'Material size' },
+      { key: 'stockW', label: 'Width (X, left to right)', type: 'len', min: 1, help: 'Size of your board from left to right.' },
+      { key: 'stockH', label: 'Length (Y, front to back)', type: 'len', min: 1, help: 'Size of your board from front to back.' },
+      { key: 'thickness', label: 'Depth (thickness)', type: 'len', min: 0.5, help: 'How thick the board is. Cut-outs go just through it.' },
+    ], O, { prefs: app.prefs, onChange: (k) => { if (k === 'material') this.onMaterial(); if (k === 'stockW' || k === 'stockH' || k === 'thickness') this.limitStock(k); this.changed(); } });
+    this.matTip = h('div', { class: 'rt-tip' });
+    this.bedMap = h('div', { class: 'rt-bed', title: 'Your material (brown) and design (blue) on the machine work area' });
+    // 2. bit
+    const bitOpts = [...cam.TOOL_PRESETS.map(t => [t.id, t.name]), ['custom', 'Custom bit…']];
+    const bitForm = form([
+      { key: 'bit', label: 'Bit', type: 'select', options: bitOpts },
+      { key: 'tool.type', label: 'Bit type', type: 'select', options: cam.TOOL_TYPES, show: o => o.bit === 'custom' },
+      { key: 'tool.dia', label: 'Diameter', type: 'len', min: 0.1, show: o => o.bit === 'custom' },
+      { key: 'tool.flutes', label: 'Flutes (cutting edges)', type: 'select', numeric: true, options: [[1, '1'], [2, '2'], [3, '3'], [4, '4']], help: 'Count the spiral cutting edges on your bit. Feed speed depends on it.' },
+      { key: 'tool.angle', label: 'V angle (°)', type: 'number', min: 10, max: 170, show: o => o.bit === 'custom' && o.tool.type === 'vbit' },
+    ], O, { prefs: app.prefs, onChange: (k, v) => { if (k === 'bit') { this.applyBit(v); O.bitManual = true; } this.changed(); } });
+    this.speedForm = form([
+      { key: 'autoFeeds', label: 'Use the suggested settings', type: 'check' },
+      { key: 'feed', label: 'Feed rate', type: 'speed', min: 10, show: o => !o.autoFeeds },
+      { key: 'plunge', label: 'Plunge rate', type: 'speed', min: 5, show: o => !o.autoFeeds },
+      { key: 'passDepth', label: 'Max depth per pass', type: 'len', min: 0.01, show: o => !o.autoFeeds },
+      { key: 'rpm', label: 'Spindle speed (rpm)', type: 'number', min: 0, max: 12000, int: true, show: o => !o.autoFeeds },
+    ], O, { prefs: app.prefs, onChange: () => this.changed() });
+    this.speedCard = h('div', { class: 'rt-speeds' });
+    this.forms = [matForm, bitForm, this.speedForm];
+    // 3. picture
+    this.thumb = h('div', { class: 'rt-thumb', title: 'Click to open a picture, or drop one here' }, h('div', { class: 'rt-drop' }, icon('image', 28), h('div', {}, 'Open a picture'), h('small', {}, 'JPG, PNG, BMP, GIF, WebP, SVG or DXF')));
+    this.thumb.onclick = () => this.openPicture();
+    this.srcInfo = h('div', { class: 'rt-src-info' });
+    // 4. what to carve
+    this.opCards = h('div', { class: 'rt-ops' }, ...Object.entries(OP_INFO).map(([k, v]) => {
+      const c = h('button', { class: 'rt-op', type: 'button', 'data-op': k, title: v.text }, h('b', {}, v.title), h('small', {}, v.text));
+      c.onclick = () => this.setOp(k);
+      return c;
+    }));
+    // 5. size & depth
+    this.sizeForm = form([
+      { key: 'width', label: 'Design width', type: 'len', min: 1 },
+      { key: 'height', label: 'Design height', type: 'len', min: 1 },
+      { key: 'lockAspect', label: 'Keep proportions', type: 'check' },
+      { key: 'placeX', label: 'From left edge', type: 'len' },
+      { key: 'placeY', label: 'From front edge', type: 'len' },
+      { type: 'button', label: 'Centre on material', onClick: () => { this.centre(); } },
+      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.' },
+      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.' },
+      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' },
+      { key: 'darkIsDeep', label: 'Dark areas are deepest', type: 'check', show: o => o.op === 'relief' },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']] },
+      { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
+    ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
+    this.forms.push(this.sizeForm);
+    // 6. picture adjustments
+    this.adjForm = form([
+      { key: 'brightness', label: 'Brightness', type: 'range', min: -100, max: 100 },
+      { key: 'contrast', label: 'Contrast', type: 'range', min: -100, max: 100 },
+      { key: 'gamma', label: 'Gamma', type: 'range', min: 0.2, max: 3, step: 0.05 },
+      { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4 },
+      { key: 'invert', label: 'Invert (swap light and dark)', type: 'check' },
+      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => o.op !== 'relief' },
+      { key: 'traceSmooth', label: 'Outline smoothing', type: 'range', min: 0, max: 3, show: o => o.op !== 'relief' },
+    ], O, { prefs: app.prefs, onChange: () => this.changed(), live: false });
+    this.forms.push(this.adjForm);
+    // 7. advanced
+    this.advForm = form([
+      { type: 'heading', label: 'Toolpaths' },
+      { key: 'scan', label: '3D carving direction', type: 'select', options: { x: 'Along X', y: 'Along Y', xy: 'X then Y (smoothest)' }, show: o => o.op === 'relief' },
+      { key: 'roughStepover', label: 'Roughing overlap (%)', type: 'number', min: 5, max: 90, show: o => o.op === 'relief' },
+      { key: 'leave', label: 'Leave for finishing pass', type: 'len', min: 0, show: o => o.op === 'relief' },
+      { key: 'resolution', label: '3D sample spacing', type: 'len', min: 0.05, show: o => o.op === 'relief' },
+      { key: 'direction', label: 'Cutting direction', type: 'select', options: { conventional: 'Conventional (recommended)', climb: 'Climb' }, show: o => o.op !== 'relief' && o.op !== 'outline' },
+      { key: 'tabCount', label: 'Tabs per cut', type: 'number', int: true, min: 1, max: 20, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
+      { key: 'tabWidth', label: 'Tab width', type: 'len', min: 0.5, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
+      { key: 'tabHeight', label: 'Tab height', type: 'len', min: 0.2, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
+      { key: 'minArea', label: 'Ignore specks smaller than (mm²)', type: 'number', min: 0, show: o => o.op !== 'relief' },
+      { type: 'heading', label: 'Machine' },
+      { key: 'safeZ', label: 'Safe height above material', type: 'len', min: 1 },
+      { key: 'spinup', label: 'Spindle spin-up wait (s)', type: 'number', min: 0, max: 30 },
+      { key: 'origin', label: 'X0 Y0 is at', type: 'select', options: cam.ORIGINS },
+    ], O, { prefs: app.prefs, onChange: () => this.changed() });
+    this.forms.push(this.advForm);
+    const fold = (title, body, open = false) => { const d = h('details', { class: 'rt-fold' }, h('summary', {}, title), body); d.open = open; return d; };
+    this.left.replaceChildren(
+      step(1, 'Material', matForm, this.matTip, this.bedMap),
+      step(2, 'Bit and speeds', bitForm, this.speedCard, this.speedForm),
+      step(3, 'Picture', this.thumb, this.srcInfo),
+      step(4, 'What to carve', this.opCards),
+      step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
+      fold('Picture adjustments', this.adjForm),
+      fold('Advanced settings', this.advForm),
+    );
+    this.highlightOp();
+    this.drawBed();
+  }
+
+  buildCenter() {
+    const vbtn = (label, v) => { const b = h('button', { class: 'chip', type: 'button' }, label); b.onclick = () => this.viewer.setView(v); return b; };
+    const tog = (label, key, on) => { const c = h('input', { type: 'checkbox', checked: on }); c.onchange = () => this.viewer.setOptions({ [key]: c.checked }); return h('label', { class: 'check' }, c, ' ' + label); };
+    this.banner = h('div', { class: 'rt-banner' });
+    const bar = h('div', { class: 'rt-vbar' },
+      vbtn('3D', 'iso'), vbtn('Top (X/Y)', 'top'), vbtn('Front (X/Z)', 'front'), vbtn('Side (Y/Z)', 'right'),
+      h('span', { class: 'grow' }), tog('Material', 'stock', true), tog('Toolpath', 'lines', true), tog('Rapids', 'rapids', true), this.zSel = h('select', { title: 'Stretch Z so shallow carving is easier to see (preview only)' }, ...[[1, 'Z ×1'], [2, 'Z ×2'], [5, 'Z ×5'], [10, 'Z ×10']].map(([v, l]) => h('option', { value: v }, l))));
+    this.zSel.onchange = () => this.viewer.setZScale(+this.zSel.value);
+    this.vwrap = h('div', { class: 'rt-view' });
+    this.busy = h('div', { class: 'rt-busy' }, h('div', { class: 'rt-spin' }), h('span', {}, 'Calculating…'));
+    this.empty = h('div', { class: 'rt-empty' }, icon('image', 40), h('h3', {}, 'Open a picture to get started'), h('p', {}, 'Choose your material and bit on the left, open any picture or drawing, and the 3D preview shows exactly what will be carved.'),
+      h('div', { class: 'row gap', style: 'justify-content:center' }, h('button', { class: 'btn primary', type: 'button', onclick: () => this.openPicture() }, icon('image', 16), ' Open picture…'), h('button', { class: 'btn', type: 'button', onclick: () => this.openNc() }, icon('gcode', 16), ' Open .nc file…')));
+    this.vwrap.append(this.busy, this.empty);
+    // playback
+    this.play = h('button', { class: 'btn', type: 'button', title: 'Play the toolpath' }, icon('play', 14), h('span', {}, ' Play'));
+    this.slider = h('input', { type: 'range', min: 0, max: 1000, value: 1000, class: 'grow' });
+    this.speed = h('select', { title: 'Playback speed' }, ...[[10, '10×'], [50, '50×'], [200, '200×'], [1000, '1000×']].map(([v, l]) => h('option', { value: v }, l)));
+    this.speed.value = '200';
+    this.readout = h('span', { class: 'rt-readout' });
+    this.play.onclick = () => this.togglePlay();
+    this.slider.oninput = () => { this.stopPlay(); this.scrubTo(+this.slider.value / 1000); };
+    this.stats = h('div', { class: 'rt-stats' });
+    this.ncBtns = h('div', { class: 'row gap' },
+      h('button', { class: 'btn', type: 'button', onclick: () => this.openNc() }, icon('open', 14), ' Open .nc'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => this.saveNc() }, icon('save', 14), ' Save .nc'));
+    this.center.replaceChildren(this.banner, bar, this.vwrap, h('div', { class: 'rt-play' }, this.play, this.slider, this.speed, this.readout), h('div', { class: 'rt-bottom' }, this.stats, h('span', { class: 'grow' }), this.ncBtns));
+    this.viewer = createViewer(this.vwrap);
+  }
+
+  buildRight() {
+    const app = this.app, ctl = app.ctl;
+    const b = (ic, label, fn, title, cls = '') => { const x = h('button', { class: 'btn ' + cls, type: 'button', title: title || label }, icon(ic, 15), h('span', {}, ' ' + label)); x.onclick = fn; return x; };
+    this.devName = h('b', {});
+    this.connBtn = b('connect', 'Connect', () => this.toggleConnect(false), 'Connect to the machine over USB', 'primary');
+    this.portBtn = b('settings', 'Port…', () => this.toggleConnect(false, true), 'Choose a different serial port');
+    this.simBtn = b('device', 'Simulator', () => this.toggleConnect(true), 'Try everything with a simulated GRBL router');
+    this.stateEl = h('span', { class: 'state' }, 'Disconnected');
+    this.fwEl = h('span', { class: 'fw' });
+    this.probeLed = h('span', { class: 'led', title: 'Probe input: lights up when the bit touches the plate' }, 'Probe');
+    // DRO
+    const axisRow = a => {
+      const v = h('span', { class: 'dro-v' }, '0.000');
+      const z = h('button', { class: 'btn small', type: 'button', title: `Set ${a} zero here` }, `Zero ${a}`);
+      z.onclick = () => ctl.zero(a);
+      this['dro' + a] = v; this['zero' + a] = z;
+      return h('div', { class: 'dro-row' }, h('span', { class: 'dro-a ' + a.toLowerCase() }, a), v, z);
+    };
+    this.mposEl = h('div', { class: 'dro-m' });
+    this.dro = h('div', { class: 'dro' }, axisRow('X'), axisRow('Y'), axisRow('Z'), this.mposEl);
+    this.homeBtn = b('home', 'Home', () => ctl.home(), 'Home the machine with its limit switches ($H)');
+    this.unlockBtn = b('unlock', 'Unlock', () => ctl.unlock(), 'Clear an alarm ($X)');
+    this.resetBtn = b('stop', 'Reset', () => ctl.softReset(), 'Soft reset the controller (Ctrl-X)');
+    this.zeroAllBtn = b('origin', 'Zero X Y Z', () => ctl.zero('XYZ'), 'Make the current position X0 Y0 Z0');
+    this.zeroXYBtn = b('origin', 'Zero X Y', () => ctl.zero('XY'), 'Make the current position X0 Y0');
+    this.gotoBtn = b('frame', 'Go to zero', () => ctl.goToZero({ safeZ: +this.O.safeZ || 5 }), 'Lift Z to the safe height, then move to X0 Y0');
+    this.probeBtn = b('down', 'Probe Z', () => this.probe(), 'Touch plate: find the material surface automatically');
+    this.liftBtn = b('up', 'Lift Z', () => ctl.liftZ(+this.O.safeZ || 5), 'Raise the bit to the safe height');
+    // jog
+    const J = this.device.jog || { step: 10, zStep: 1, feed: 1500, zFeed: 400 };
+    this.jogStep = J.step; this.jogZStep = J.zStep;
+    const jb = (label, dx, dy, title) => { const x = h('button', { class: 'btn jogb', type: 'button', title }, label); x.onclick = () => this.jog(dx, dy, 0); return x; };
+    const zb = (label, dz, title) => { const x = h('button', { class: 'btn jogb', type: 'button', title }, label); x.onclick = () => this.jog(0, 0, dz); return x; };
+    this.jogPad = h('div', { class: 'rt-jog' },
+      h('div', { class: 'jog' }, jb('↖', -1, 1, 'X− Y+'), jb('↑', 0, 1, 'Y+ (away)'), jb('↗', 1, 1, 'X+ Y+'), jb('←', -1, 0, 'X−'), h('span', { class: 'jog-c' }, 'XY'), jb('→', 1, 0, 'X+'), jb('↙', -1, -1, 'X− Y−'), jb('↓', 0, -1, 'Y− (towards you)'), jb('↘', 1, -1, 'X+ Y−')),
+      h('div', { class: 'jogz' }, zb('Z ▲', 1, 'Raise the bit'), h('span', { class: 'jog-c' }, 'Z'), zb('Z ▼', -1, 'Lower the bit')));
+    const chips = (vals, cur, set) => { const row = h('div', { class: 'row gap wrap' }); for (const v of vals) { const c = h('button', { class: 'chip' + (v === cur ? ' on' : ''), type: 'button' }, v + ' mm'); c.onclick = () => { set(v); row.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === c)); }; row.append(c); } return row; };
+    this.stepChips = h('div', {}, h('small', { class: 'muted' }, 'XY step'), chips([0.1, 1, 5, 10, 50], this.jogStep, v => { this.jogStep = v; }), h('small', { class: 'muted' }, 'Z step'), chips([0.05, 0.1, 0.5, 1, 5], this.jogZStep, v => { this.jogZStep = v; }));
+    // spindle
+    this.rpmIn = h('input', { type: 'number', min: 0, max: 12000, step: 500, value: this.O.rpm });
+    this.spOn = b('play', 'Spindle on', () => this.spindle(true));
+    this.spOff = b('stop', 'Off', () => ctl.spindle(false));
+    // job
+    this.carveBtn = b('play', 'Carve', () => this.carve(), 'Step-by-step: set up the machine and start carving', 'go big');
+    this.pauseBtn = b('pause', 'Pause', () => (ctl.job?.paused ? ctl.resumeJob() : ctl.pauseJob()));
+    this.stopBtn = b('stop', 'Stop', () => this.stop(), 'Stop the job (lifts nothing; spindle stops)', 'danger');
+    this.progress = h('div', { class: 'progress' }, h('div', { class: 'bar' }), h('span', { class: 'label' }));
+    const ov = (label, a, b100, c) => h('div', { class: 'row gap rt-ov' }, h('span', { class: 'grow' }, label), ...[['−10%', a], ['100%', b100], ['+10%', c]].map(([t, k]) => h('button', { class: 'chip', type: 'button', onclick: () => ctl.override(k) }, t)));
+    this.ovEl = h('div', { class: 'rt-ovs' }, ov('Feed', 'feedDown', 'feed100', 'feedUp'), ov('Spindle', 'spindleDown', 'spindle100', 'spindleUp'));
+    this.consoleBox = h('div', { class: 'rt-console' });
+    const fold = (title, body, open = false) => { const d = h('details', { class: 'rt-fold' }, h('summary', {}, title), body); d.open = open; return d; };
+    this.consoleFold = fold('Console', this.consoleBox);
+    this.right.replaceChildren(
+      h('div', { class: 'row gap' }, icon('device', 16), this.devName, h('span', { class: 'grow' }), iconButton('settings', 'Router settings', () => this.deviceSettings())),
+      h('div', { class: 'row gap' }, this.connBtn, this.portBtn, this.simBtn),
+      h('div', { class: 'row gap status-row' }, this.stateEl, this.probeLed, h('span', { class: 'grow' }), this.fwEl),
+      this.dro,
+      h('div', { class: 'btn-grid three' }, this.homeBtn, this.unlockBtn, this.resetBtn),
+      h('div', { class: 'btn-grid' }, this.zeroXYBtn, this.zeroAllBtn, this.gotoBtn, this.liftBtn),
+      this.probeBtn,
+      fold('Jog', h('div', {}, this.jogPad, this.stepChips), true),
+      fold('Spindle', h('div', { class: 'row gap' }, h('span', {}, 'rpm'), this.rpmIn, this.spOn, this.spOff)),
+      h('div', { class: 'rt-jobbox' }, this.carveBtn, h('div', { class: 'btn-grid' }, this.pauseBtn, this.stopBtn), this.progress, this.ovEl),
+      this.consoleFold,
+    );
+  }
+  /** The console panel is shared with laser mode; move it into this workspace while it is shown. */
+  attachConsole(on) {
+    const c = this.app.panels.console.el;
+    if (on) this.consoleBox.append(c);
+    else document.querySelector('.tabs-panel')?.append(c);
+  }
+
+  // ============================================================ settings changes
+  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); if (this.src) { this.showBusy(true); this.regenerate(); } }
+  applyBit(id) {
+    const t = cam.TOOL_PRESETS.find(p => p.id === id);
+    if (t) this.O.tool = { type: t.type, dia: t.dia, angle: t.angle || 60, tip: t.tip || 0, flutes: t.flutes || 2, diamond: !!t.diamond };
+  }
+  /** A new material: make sure the bit, operation and depth are ones that will not ruin the bit. */
+  onMaterial() {
+    const O = this.O, m = cam.MATERIALS[O.material];
+    if (!m) return;
+    const notes = [];
+    if (!cam.bitSuits(O.material, O.tool)) {
+      const id = m.needs === 'diamond' ? 'diamond' : m.needs === 'engrave' ? 'v30' : (OP_INFO[O.op]?.bit || 'flat-3175');
+      O.bit = id; this.applyBit(id); O.bitManual = false;
+      notes.push(`bit changed to ${cam.TOOL_PRESETS.find(t => t.id === id).name}`);
+    }
+    if (m.engraveOnly && ['outside', 'inside', 'pocket'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
+    if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) { O.depth = m.maxDepth; notes.push(`depth set to ${m.maxDepth} mm`); }
+    if (notes.length) toast(`${m.name}: ${notes.join(', ')}.`, 'info', 6000);
+  }
+  setOp(op) {
+    const O = this.O, info = OP_INFO[op];
+    O.op = op;
+    const m = cam.MATERIALS[O.material] || {};
+    if (!O.bitManual && info.bit && !m.needs) { O.bit = info.bit; this.applyBit(info.bit); }
+    O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
+    if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
+    O.stepover = op === 'relief' ? 15 : 40;
+    this.changed();
+  }
+  highlightOp() { this.opCards?.querySelectorAll('.rt-op').forEach(c => c.classList.toggle('on', c.dataset.op === this.O.op)); }
+  effectiveCam() {
+    const O = structuredClone(this.O);
+    if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
+    // split the depth into equal passes (no deeper than the safe depth per pass, or the chosen count)
+    const depth = O.op === 'relief' ? Math.max(0, Math.abs(+O.depth || 0) - (+O.leave || 0)) : Math.abs(+O.depth || 0);
+    if (depth > 0) { const p = cam.passPlan({ ...O, depth }); O.safePassDepth = O.passDepth; O.passDepth = p.each; O.passCount = p.passes; }
+    return O;
+  }
+  /** Show the suggested starting speeds for this material and bit, and check the ones in use. */
+  updateFeedNote() {
+    const O = this.O, E = this.effectiveCam(), S = cam.materialSettings(O.material, O.tool, this.device), m = cam.MATERIALS[O.material] || cam.MATERIALS.wood;
+    if (O.autoFeeds) Object.assign(O, { feed: E.feed, plunge: E.plunge, passDepth: E.safePassDepth ?? E.passDepth, rpm: E.rpm });
+    const n = E.passCount || 1, each = fmtNum(E.passDepth, 2);
+    this.passNote.className = 'rt-passes' + (E.passDepth > S.passDepth * 1.25 ? ' warn' : '');
+    this.passNote.textContent = O.op === 'relief'
+      ? `${n > 1 ? `${n} roughing passes of ${each} mm` : 'No roughing needed'}, then one finishing pass over the surface. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
+      : `${n} pass${n > 1 ? 'es' : ''} of ${each} mm each, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm in total. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : '');
+    if (this.rpmIn) this.rpmIn.value = E.rpm;
+    this.matTip.textContent = '💡 ' + m.note;
+    const v = (label, val, unit) => h('div', { class: 'rt-sv' }, h('small', {}, label), h('b', {}, val), unit ? h('em', {}, unit) : null);
+    const checks = cam.checkCutting(E, this.device);
+    this.checks = checks;
+    this.speedCard.replaceChildren(
+      h('div', { class: 'rt-sp-head' }, O.autoFeeds ? 'Suggested start settings' : 'Your settings', h('span', { class: 'muted' }, ` · ${m.name.split(' (')[0]}, ${cam.toolLabel(O.tool)}`)),
+      h('div', { class: 'rt-sv-row' }, v('Feed', fmtNum(E.feed, 0), 'mm/min'), v('Plunge', fmtNum(E.plunge, 0), 'mm/min'), v('Per pass', fmtNum(E.passDepth, 2), 'mm'), v('Spindle', fmtNum(E.rpm, 0), 'rpm')),
+      ...checks.map(c => h('div', { class: 'rt-check ' + c.level }, ({ ok: '✓ ', info: 'ℹ ', warn: '⚠ ' }[c.level] || '⛔ ') + c.msg)),
+      ...(O.autoFeeds ? [] : [h('div', { class: 'muted small' }, `Suggested: ${S.feed} mm/min, plunge ${S.plunge}, ${S.passDepth} mm per pass, ${S.rpm} rpm.`)]),
+    );
+  }
+  onSize(k, v) {
+    const O = this.O, a = this.src ? this.src.aspect : O.width / O.height;
+    if (O.lockAspect && a) { if (k === 'width') O.height = +(v / a).toFixed(3); else if (k === 'height') O.width = +(v * a).toFixed(3); }
+    if (k === 'width' || k === 'height') this.clampPlacement();
+    this.changed();
+  }
+  /** Keep the material inside the machine: 400 x 400 mm work area, and no thicker than the Z travel allows. */
+  limitStock(k) {
+    const O = this.O, d = this.device, W = +d.width || 400, H = +d.height || 400, Zt = +d.zTravel || 60;
+    if (k === 'stockW' && O.stockW > W) { O.stockW = W; toast(`The work area is ${W} × ${H} mm, so the width is limited to ${W} mm.`, 'warn', 5000); }
+    if (k === 'stockH' && O.stockH > H) { O.stockH = H; toast(`The work area is ${W} × ${H} mm, so the length is limited to ${H} mm.`, 'warn', 5000); }
+    if (k === 'thickness' && O.thickness > Zt - 10) toast(`Check the clearance: ${fmtNum(O.thickness, 1)} mm is thick for ${Zt} mm of Z travel.`, 'warn', 5000);
+    if (k === 'thickness' && (O.op === 'outside' || O.op === 'inside')) O.depth = Math.round((+O.thickness + 0.3) * 10) / 10;
+    if (k === 'stockW' || k === 'stockH') { this.clampPlacement(); this.firstView = true; }
+  }
+  /** Small map of the work area with the material at the front-left corner and the design on it. */
+  drawBed() {
+    const O = this.O, d = this.device, W = +d.width || 400, H = +d.height || 400;
+    const S = 260 / Math.max(W, H), pw = W * S, ph = H * S, pad = 16;
+    const y = v => pad + ph - v * S;
+    const NS = 'http://www.w3.org/2000/svg';
+    const el = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text) e.textContent = text; return e; };
+    const svg = el('svg', { viewBox: `0 0 ${pw + pad * 2} ${ph + pad * 2 + 4}`, width: '100%' });
+    svg.append(el('rect', { x: pad, y: pad, width: pw, height: ph, class: 'bed' }));
+    for (let g = 50; g < Math.max(W, H); g += 50) {
+      if (g < W) svg.append(el('line', { x1: pad + g * S, y1: pad, x2: pad + g * S, y2: pad + ph, class: 'grid' }));
+      if (g < H) svg.append(el('line', { x1: pad, y1: y(g), x2: pad + pw, y2: y(g), class: 'grid' }));
+    }
+    const sw = Math.min(O.stockW, W), sh = Math.min(O.stockH, H);
+    svg.append(el('rect', { x: pad, y: y(sh), width: sw * S, height: sh * S, class: 'stock' }));
+    if (this.src) svg.append(el('rect', { x: pad + O.placeX * S, y: y(O.placeY + O.height), width: O.width * S, height: O.height * S, class: 'design' + (O.placeX + O.width > O.stockW + 0.01 || O.placeY + O.height > O.stockH + 0.01 ? ' over' : '') }));
+    svg.append(el('circle', { cx: pad, cy: pad + ph, r: 3.5, class: 'zero' }));
+    svg.append(el('text', { x: pad + pw / 2, y: pad - 4, class: 'lbl' }, `Work area ${W} × ${H} mm`));
+    svg.append(el('text', { x: pad + 2, y: pad + ph + 13, class: 'lbl0' }, 'X0 Y0'));
+    svg.append(el('text', { x: pad + Math.max(28, sw * S / 2), y: y(sh) - 4, class: 'lbl' }, `${fmtNum(O.stockW, 1)} × ${fmtNum(O.stockH, 1)} × ${fmtNum(O.thickness, 1)} mm`));
+    this.bedMap.replaceChildren(svg);
+  }
+  centre() { const O = this.O; O.placeX = +((O.stockW - O.width) / 2).toFixed(2); O.placeY = +((O.stockH - O.height) / 2).toFixed(2); this.changed(); }
+  clampPlacement() {
+    const O = this.O;
+    if (O.width > O.stockW || O.height > O.stockH) toast('The design is bigger than the material.', 'warn');
+    O.placeX = Math.max(0, Math.min(O.placeX, Math.max(0, O.stockW - O.width)));
+    O.placeY = Math.max(0, Math.min(O.placeY, Math.max(0, O.stockH - O.height)));
+  }
+
+  // ============================================================ pictures
+  async openPicture() {
+    const [f] = await openFiles({ title: 'Open a picture or drawing', filters: OPEN_FILTERS });
+    if (f) await this.loadFile(f);
+  }
+  async loadFile(f) {
+    try {
+      if (['nc', 'gcode', 'gc', 'ngc', 'tap', 'txt'].includes(f.ext)) return this.showNc(f.name, f.text());
+      let src;
+      if (PICTURE_EXT.includes(f.ext)) src = await pictureSource(f.name, f.dataURL(mimeOf(f.name)));
+      else if (f.ext === 'svg') src = vectorSource(f.name, importSVG(f.text(), { doc: fakeDoc() }));
+      else if (f.ext === 'dxf') src = vectorSource(f.name, importDXF(f.text()));
+      else throw new Error('This file type is not supported. Use a picture (JPG, PNG, BMP, GIF, WebP) or a drawing (SVG, DXF).');
+      if (src.kind === 'vector' && !src.polys.length) throw new Error('No shapes were found in this drawing.');
+      this.src = src;
+      const O = this.O;
+      // size: fit into 80 % of the material, keep proportions, centre it
+      let w = src.natW || O.stockW * 0.8, hh = w / src.aspect;
+      const k = Math.min(1, O.stockW * 0.8 / w, O.stockH * 0.8 / hh);
+      w *= k; hh *= k;
+      O.width = +w.toFixed(1); O.height = +hh.toFixed(1); O.lockAspect = true;
+      O.placeX = +((O.stockW - O.width) / 2).toFixed(1); O.placeY = +((O.stockH - O.height) / 2).toFixed(1);
+      this.thumb.replaceChildren(src.thumb);
+      this.srcInfo.textContent = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)`}`;
+      if (src.warnings?.length) toast(src.warnings.join(' '), 'warn', 6000);
+      this.job = null; this.firstView = true;
+      this.changed();
+    } catch (e) {
+      console.error(e);
+      alertDialog('Could not open the file', `${f.name}: ${e.message || e}`);
+    }
+  }
+  async openNc() {
+    const [f] = await openFiles({ title: 'Open a G-code file', filters: RUN_FILTERS });
+    if (f) this.showNc(f.name, f.text());
+  }
+  showNc(name, text) {
+    const tp = parseToolpath(text);
+    if (tp.n < 2) { alertDialog('Nothing to show', `${name} contains no moves.`); return; }
+    const est = estimateToolpath(tp, this.device);
+    this.job = { name, gcode: text, tp, est, stock: null, tool: this.O.tool, warnings: tp.warnings, fromFile: true };
+    this.viewer.setJob({ tp, stock: null, tool: this.O.tool, bed: this.bedSize() });
+    this.afterJob();
+    toast(`Showing ${name}. The 3D material preview uses the bit selected on the left.`, 'info', 5000);
+  }
+
+  // ============================================================ toolpaths
+  bedSize() { return { w: +this.device.width || 400, h: +this.device.height || 400 }; }
+  showBusy(on, msg) { this.busy.classList.toggle('on', on); if (msg) this.busy.lastChild.textContent = msg; }
+  async generate() {
+    if (!this.src) { this.showBusy(false); return; }
+    const token = ++this.genToken;
+    const O = this.effectiveCam();
+    this.showBusy(true, 'Calculating toolpaths…');
+    try {
+      const src = this.src.kind === 'vector' ? { polys: cam.fitPolys(this.src.polys, O.width, O.height) } : this.src;
+      const name = this.src.name;
+      const res = await cam.buildRouterJob(src, O, this.device, { name }, (p, msg) => { if (token === this.genToken) this.showBusy(true, `${msg || 'Calculating…'} ${Math.round(p * 100)}%`); });
+      if (token !== this.genToken) return;
+      const tp = parseToolpath(res.gcode);
+      const est = estimateToolpath(tp, this.device);
+      const g = cam.routerGcode(res.chains, O, this.device, { name, estimate: formatDuration(est.seconds) });
+      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: O.tool, warnings: res.warnings, O };
+      this.viewer.setJob({ tp, stock: this.job.stock, tool: O.tool, bed: this.bedSize() }, { keepView: !this.firstView });
+      this.firstView = false;
+      this.afterJob();
+      this.app.updateTitle();
+    } catch (e) {
+      console.error(e);
+      if (token === this.genToken) toast('Could not calculate toolpaths: ' + (e.message || e), 'err', 6000);
+    } finally { if (token === this.genToken) this.showBusy(false); }
+  }
+  afterJob() {
+    const j = this.job;
+    this.empty.style.display = j ? 'none' : '';
+    this.slider.value = 1000;
+    if (!j) { this.stats.replaceChildren(); this.banner.replaceChildren(); this.refresh(); return; }
+    const c = j.tp.cutBounds;
+    const stat = (k, v) => h('div', { class: 'rt-stat' }, h('small', {}, k), h('b', {}, v));
+    this.stats.replaceChildren(stat('Carving time', '≈ ' + formatDuration(j.est.seconds)), stat('Size X × Y', `${fmtNum(c.maxX - c.minX, 1)} × ${fmtNum(c.maxY - c.minY, 1)} mm`), stat('Deepest cut', `${fmtNum(-Math.min(0, c.minZ), 2)} mm`), stat('Lines', String(j.tp.lineCount)));
+    const notes = [...(j.warnings || []), ...(j.fromFile ? [] : (this.checks || []).filter(c => c.level === 'warn' || c.level === 'danger').map(c => c.msg))];
+    if (j.O && (j.O.placeX + j.O.width > j.O.stockW + 0.01 || j.O.placeY + j.O.height > j.O.stockH + 0.01)) notes.push('The design hangs over the edge of the material.');
+    if (j.O && Math.abs(j.O.depth) > +j.O.thickness + 0.5) notes.push('The cut is deeper than the material — check the thickness.');
+    const d = this.device;
+    if (c.maxX - c.minX > d.width || c.maxY - c.minY > d.height) notes.push(`The job is larger than the machine's ${d.width} × ${d.height} mm work area.`);
+    this.banner.replaceChildren(...(j.fromFile ? [h('div', { class: 'rt-note' }, icon('gcode', 14), ` Showing ${j.name} (opened file). `, h('a', { href: '#', onclick: e => { e.preventDefault(); this.job = null; this.src ? this.generate() : this.afterJob(); this.viewer.setJob(null); } }, 'Back to my design'))] : []),
+      ...notes.map(n => h('div', { class: 'rt-note warn' }, '⚠ ' + n)));
+    this.updateReadout(j.tp.n);
+    this.refresh();
+  }
+  async saveNc() {
+    if (!this.job) { toast('Open a picture first', 'warn'); return; }
+    const r = await saveFile({ title: 'Save G-code', defaultName: this.job.name.replace(/\.\w+$/, '') + '.nc', filters: NC_FILTERS, data: this.job.gcode });
+    if (r && (r.path || r.name)) toast(`Saved ${r.name || r.path}`, 'ok');
+  }
+
+  // ============================================================ playback
+  togglePlay() { if (this.timer) this.stopPlay(); else this.startPlay(); }
+  startPlay() {
+    const j = this.job; if (!j || this.app.ctl.job) return;
+    let t = +this.slider.value >= 1000 ? 0 : j.est.seconds * (+this.slider.value / 1000);
+    let last = performance.now();
+    this.play.lastChild.textContent = ' Pause';
+    this.timer = setInterval(() => {
+      const now = performance.now(); t += (now - last) / 1000 * +this.speed.value; last = now;
+      if (t >= j.est.seconds) { t = j.est.seconds; this.stopPlay(); }
+      this.slider.value = Math.round(t / Math.max(1e-6, j.est.seconds) * 1000);
+      this.showTime(t);
+    }, 40);
+  }
+  stopPlay() { clearInterval(this.timer); this.timer = null; this.play.lastChild.textContent = ' Play'; }
+  scrubTo(f) { const j = this.job; if (j) this.showTime(f * j.est.seconds); }
+  showTime(t) {
+    const j = this.job, times = j.est.times;
+    let lo = 1, hi = j.tp.n - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (times[m] < t) lo = m + 1; else hi = m; }
+    const idx = t >= j.est.seconds ? j.tp.n : lo + 1;
+    this.viewer.setIndex(idx);
+    this.updateReadout(idx, t);
+  }
+  updateReadout(idx, t) {
+    const j = this.job; if (!j) { this.readout.textContent = ''; return; }
+    const k = Math.min(j.tp.n - 1, idx - 1);
+    this.readout.textContent = `X ${fmtNum(j.tp.x[k], 2)}  Y ${fmtNum(j.tp.y[k], 2)}  Z ${fmtNum(j.tp.z[k], 2)}  ·  line ${j.tp.line[k] + 1}  ·  ${formatDuration(t ?? j.est.seconds)}`;
+  }
+
+  // ============================================================ machine
+  async toggleConnect(sim, choosePort = false) {
+    const app = this.app, ctl = app.ctl, d = this.device;
+    if (ctl.transport) { await ctl.disconnect(); return; }
+    try {
+      let t;
+      if (sim) t = new SimulatorTransport({ router: true, version: '1.1h', speed: 1, width: d.width, height: d.height, homing: !!d.homing, zTravel: d.zTravel || 60 });
+      else {
+        if (!hasSerial) { alertDialog('Use Chrome or Edge to control the machine', 'This browser cannot talk to USB devices. Open this page in Google Chrome or Microsoft Edge on a Windows, Mac or Linux computer (not a phone or tablet).\n\nYou can still design, preview and save .nc files here, and try everything with the Simulator.'); return; }
+        if (isElectron && !choosePort && app.prefs.lastPort) setAutoPort(app.prefs.lastPort);
+        const port = await requestSerialPort(choosePort);
+        if (!port) return;
+        t = new SerialTransport(port, +d.baud || 115200);
+      }
+      this.connBtn.disabled = true;
+      await ctl.connect(t);
+      if (ctl.state === 'Alarm') toast(ctl.fw.homingEnabled ? 'The machine is locked until it is homed. Click Home (or Unlock).' : 'The machine is in alarm. Click Unlock.', 'warn', 6000);
+    } catch (e) {
+      if (e && e.name === 'NotFoundError') return;
+      console.error(e);
+      alertDialog('Connection failed', `${e.message || e}\n\nCheck that the C4 Pro is switched on, the USB cable is plugged in, no other program has the port open, and the speed is ${d.baud} baud.`);
+      await ctl.disconnect();
+    } finally { this.connBtn.disabled = false; this.refresh(); }
+  }
+  jog(dx, dy, dz) {
+    const J = this.device.jog || {};
+    if (dz) this.app.ctl.jog(0, 0, dz * this.jogZStep, +J.zFeed || 400);
+    else this.app.ctl.jog(dx * this.jogStep, dy * this.jogStep, 0, +J.feed || 1500);
+  }
+  async spindle(on) {
+    if (on && !(await confirmDialog('Start the spindle?', 'The bit will start spinning. Keep hands and loose clothing clear, and wear eye protection.', 'Start spindle', true))) return;
+    this.app.ctl.spindle(on, +this.rpmIn.value || this.O.rpm);
+  }
+  async probe() {
+    const p = this.device.probe || {};
+    if (!(await confirmDialog('Probe Z with the touch plate', `1. Put the touch plate on the material under the bit.\n2. Clip the probe lead to the bit.\n3. The bit moves down slowly (up to ${p.maxTravel || 25} mm) until it touches.\n\nPlate thickness: ${p.plate ?? 15} mm (change it in Router settings).`, 'Start probing'))) return;
+    const r = await this.app.ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 });
+    if (r.ok) toast('Z zero set to the material surface. Remove the plate and the clip.', 'ok', 6000);
+  }
+  async stop() {
+    const ctl = this.app.ctl; if (!ctl.job) { ctl.softReset(); return; }
+    ctl.stopJob();
+  }
+  onStatus(s) {
+    const st = s.state || 'Disconnected';
+    this.stateEl.textContent = st + (s.subState && st === 'Hold' ? '' : '');
+    this.stateEl.className = 'state ' + st.toLowerCase();
+    const w = s.wpos, m = s.mpos;
+    if (s.connected) {
+      this.droX.textContent = w.x.toFixed(3); this.droY.textContent = w.y.toFixed(3); this.droZ.textContent = w.z.toFixed(3);
+      this.mposEl.textContent = `Machine  X ${m.x.toFixed(2)}  Y ${m.y.toFixed(2)}  Z ${m.z.toFixed(2)}`;
+    }
+    this.probeLed.classList.toggle('on', /P/.test(s.pins || ''));
+    if (s.ov) this.ovEl.querySelectorAll('.rt-ov span.grow').forEach((el, i) => { el.textContent = (i ? 'Spindle ' : 'Feed ') + (i ? s.ov.spindle : s.ov.feed) + '%'; });
+    if (this.app.ctl.job && this.job) this.viewer.setToolPos(w.x, w.y, w.z);
+    if (this.lastState !== st) { this.lastState = st; this.refresh(); }
+  }
+  onJob(info) {
+    const bar = this.progress.querySelector('.bar'), label = this.progress.querySelector('.label');
+    if (!info) { this.progress.classList.remove('on'); this.refresh(); return; }
+    this.progress.classList.add('on');
+    const pct = info.total ? info.acked / info.total * 100 : 0;
+    bar.style.width = pct.toFixed(1) + '%';
+    const remain = info.estimate ? Math.max(0, info.estimate - info.elapsed) : null;
+    label.textContent = `${pct.toFixed(0)}% · ${formatDuration(info.elapsed)}${remain !== null ? ' · ~' + formatDuration(remain) + ' left' : ''}${info.paused ? ' · PAUSED' : ''}`;
+    this.pauseBtn.querySelector('span').textContent = info.paused ? ' Resume' : ' Pause';
+    // live preview: show what has been sent and acknowledged so far
+    if (this.liveJob && this.job && this.liveJob === this.job) {
+      const lines = this.job.tp.line; let lo = 1, hi = this.job.tp.n;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (lines[m] < info.acked) lo = m + 1; else hi = m; }
+      const now = performance.now();
+      if (now - (this.lastLive || 0) > 250) { this.lastLive = now; this.viewer.setIndex(lo); this.viewer.liveTool = true; }
+    }
+    this.refresh();
+  }
+  onJobDone(info) {
+    powerBlock(false);
+    this.viewer.liveTool = false;
+    if (this.liveJob === this.job && this.job) this.viewer.setIndex(this.job.tp.n);
+    this.liveJob = null;
+    this.progress.classList.remove('on');
+    this.pauseBtn.querySelector('span').textContent = ' Pause';
+    if (this.app.mode !== 'router') return;
+    if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
+    else toast(`Carving finished in ${formatDuration(info.elapsed)}`, 'ok', 8000);
+    this.refresh();
+  }
+  startJob() {
+    const ctl = this.app.ctl, j = this.job;
+    if (!j) return;
+    try {
+      this.stopPlay();
+      ctl.startJob(j.gcode, { name: j.name, estimate: j.est.seconds, stopOnError: true });
+      this.liveJob = j;
+      this.viewer.setIndex(1);
+      powerBlock(true);
+      if (!isElectron) toast('Keep this Beaver tab open until the carve finishes. Closing it stops the machine.', 'info', 8000);
+    } catch (e) { alertDialog('Cannot start', e.message); }
+  }
+  refresh() {
+    const ctl = this.app.ctl, conn = !!ctl.transport && !!ctl.ready, job = !!ctl.job, alarm = ctl.state === 'Alarm';
+    this.devName.textContent = this.device.name;
+    const open = !!ctl.transport;
+    this.connBtn.querySelector('span').textContent = open ? ' Disconnect' : ' Connect';
+    this.connBtn.classList.toggle('primary', !open);
+    this.portBtn.disabled = open; this.simBtn.disabled = open;
+    this.fwEl.textContent = conn && ctl.fw.version ? `GRBL ${ctl.fw.version}` : '';
+    if (!open) { this.stateEl.textContent = 'Disconnected'; this.stateEl.className = 'state'; for (const a of 'XYZ') this['dro' + a].textContent = '—'; this.mposEl.textContent = ''; }
+    const idle = conn && !job && !alarm;
+    for (const el of [this.zeroX, this.zeroY, this.zeroZ, this.zeroAllBtn, this.zeroXYBtn, this.gotoBtn, this.probeBtn, this.liftBtn, this.spOn, ...this.jogPad.querySelectorAll('button')]) el.disabled = !idle;
+    this.homeBtn.disabled = !conn || job;
+    this.unlockBtn.disabled = !conn || job;
+    this.resetBtn.disabled = !conn;
+    this.spOff.disabled = !conn || job;
+    this.carveBtn.disabled = !this.job || job;
+    this.pauseBtn.disabled = !job; this.stopBtn.disabled = !conn;
+    this.ovEl.style.display = job && ctl.fw.jog ? '' : 'none';
+    this.homeBtn.title = conn && ctl.fw.homingEnabled === false ? 'Homing is switched off in this controller ($22=0) — use Zero X/Y/Z instead' : 'Home the machine with its limit switches ($H)';
+  }
+
+  // ============================================================ carve wizard
+  carve() { new CarveWizard(this).open(); }
+
+  // ============================================================ settings
+  deviceSettings() {
+    const app = this.app, D = structuredClone(this.device);
+    const f = form([
+      { type: 'heading', label: 'Machine' },
+      { key: 'name', label: 'Profile name', type: 'text' },
+      { key: 'width', label: 'Work area X', type: 'len', min: 10 },
+      { key: 'height', label: 'Work area Y', type: 'len', min: 10 },
+      { key: 'zTravel', label: 'Z travel', type: 'len', min: 5 },
+      { key: 'homing', label: 'Machine has limit switches (homing with $H)', type: 'check' },
+      { key: 'homeOnConnect', label: 'Home when connecting', type: 'check', show: o => o.homing },
+      { type: 'heading', label: 'Spindle and controller' },
+      { key: 'spindleMaxRpm', label: 'Spindle top speed (rpm)', type: 'number', min: 100, int: true },
+      { key: 'sMax', label: 'S value at top speed ($30)', type: 'number', min: 1, int: true },
+      { key: 'baud', label: 'Baud rate', type: 'select', numeric: true, options: [[115200, '115200'], [250000, '250000'], [57600, '57600'], [9600, '9600']] },
+      { key: 'transfer', label: 'Sending', type: 'select', options: { buffered: 'Buffered (fast)', sync: 'One line at a time (safest)' } },
+      { key: 'rxBuffer', label: 'Controller buffer (bytes)', type: 'number', int: true, min: 16, max: 1024 },
+      { key: 'unlockAfterStop', label: 'Unlock automatically after Stop', type: 'check' },
+      { key: 'returnToOrigin', label: 'Return to X0 Y0 when a job ends', type: 'check' },
+      { type: 'heading', label: 'Speeds (for time estimates)' },
+      { key: 'rapid', label: 'X/Y top speed', type: 'speed', min: 1 },
+      { key: 'zRate', label: 'Z top speed', type: 'speed', min: 1 },
+      { key: 'accel', label: 'X/Y acceleration (mm/s²)', type: 'number', min: 1 },
+      { key: 'zAccel', label: 'Z acceleration (mm/s²)', type: 'number', min: 1 },
+      { type: 'heading', label: 'Touch plate (Probe Z)' },
+      { key: 'probe.plate', label: 'Plate thickness', type: 'len', min: 0 },
+      { key: 'probe.maxTravel', label: 'Search distance', type: 'len', min: 1 },
+      { key: 'probe.feed', label: 'Probe speed', type: 'speed', min: 1 },
+      { key: 'probe.retract', label: 'Lift after touching', type: 'len', min: 0 },
+      { type: 'heading', label: 'Jogging' },
+      { key: 'jog.feed', label: 'X/Y jog speed', type: 'speed', min: 1 },
+      { key: 'jog.zFeed', label: 'Z jog speed', type: 'speed', min: 1 },
+    ], D, { prefs: app.prefs });
+    const note = h('div', { class: 'form-note' });
+    const detect = h('button', { class: 'btn', type: 'button' }, icon('device', 14), ' Read settings from the machine');
+    detect.onclick = async () => {
+      if (!app.ctl.transport) { note.textContent = 'Connect to the machine first.'; return; }
+      try {
+        const r = await app.ctl.detect();
+        if (r.width) D.width = r.width; if (r.height) D.height = r.height; if (r.zTravel) D.zTravel = r.zTravel;
+        if (r.maxSpeed) D.rapid = r.maxSpeed; if (r.zRate) D.zRate = r.zRate; if (r.accel) D.accel = r.accel; if (r.zAccel) D.zAccel = r.zAccel;
+        if (r.sMax) D.sMax = r.sMax; if (r.homing !== undefined) D.homing = r.homing;
+        f.refresh();
+        note.textContent = `GRBL ${r.version}: work area ${D.width} × ${D.height} × ${D.zTravel} mm, homing ${D.homing ? 'on' : 'off'} ($22), spindle S range 0–${D.sMax} ($30).`;
+      } catch (e) { note.textContent = 'Could not read settings: ' + e.message; }
+    };
+    const reset = h('button', { class: 'btn', type: 'button', onclick: () => { Object.assign(D, defaultRouterDevice()); f.refresh(); } }, 'C4 Pro defaults');
+    modal({
+      title: 'Router settings', width: 520, className: 'tall',
+      body: h('div', {}, h('div', { class: 'row gap' }, detect, reset), note, f),
+      buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onClick: () => { app.setRouterDevice(D); this.limitStock('stockW'); this.limitStock('stockH'); this.changed(); this.refresh(); } }],
+    });
+  }
+
+  onKey(e) {
+    // arrow keys jog X/Y, Page Up/Down jog Z (when connected and idle)
+    const ctl = this.app.ctl; if (!ctl.transport || ctl.job) return false;
+    const map = { ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0], ArrowUp: [0, 1, 0], ArrowDown: [0, -1, 0], PageUp: [0, 0, 1], PageDown: [0, 0, -1] };
+    const m = map[e.key]; if (!m) return false;
+    e.preventDefault(); this.jog(...m); return true;
+  }
+}
+
+// ---------------------------------------------------------------- carve wizard
+class CarveWizard {
+  constructor(ws) { this.ws = ws; this.app = ws.app; this.i = 0; this.done = {}; }
+  steps() {
+    const ws = this.ws, ctl = this.app.ctl, j = ws.job, O = j.O || ws.O, d = ws.device;
+    const conn = !!ctl.transport;
+    const btn = (label, fn, cls = '') => h('button', { class: 'btn ' + cls, type: 'button', onclick: async () => { await fn(); this.render(); } }, label);
+    const check = (key, label) => { const c = h('input', { type: 'checkbox', checked: !!this.done[key] }); c.onchange = () => { this.done[key] = c.checked; this.render(); }; return h('label', { class: 'check wz-check' }, c, ' ' + label); };
+    const miniJog = (z = false) => {
+      const st = z ? [0.05, 0.1, 0.5, 1, 5] : [0.5, 1, 10, 50];
+      const sel = h('select', {}, ...st.map(v => h('option', { value: v }, v + ' mm'))); sel.value = String(z ? 1 : 10);
+      const J = d.jog || {};
+      const mv = (dx, dy, dz) => () => ctl.jog(dx * +sel.value, dy * +sel.value, dz * +sel.value, dz ? (+J.zFeed || 400) : (+J.feed || 1500));
+      const b = (t, f) => h('button', { class: 'btn jogb', type: 'button', onclick: f }, t);
+      return h('div', { class: 'wz-jog' }, z
+        ? h('div', { class: 'row gap' }, b('Z ▲', mv(0, 0, 1)), b('Z ▼', mv(0, 0, -1)), sel)
+        : h('div', { class: 'row gap' }, h('div', { class: 'jog small' }, h('span'), b('↑', mv(0, 1, 0)), h('span'), b('←', mv(-1, 0, 0)), h('span'), b('→', mv(1, 0, 0)), h('span'), b('↓', mv(0, -1, 0)), h('span')), h('div', { class: 'col gap' }, b('Z ▲', mv(0, 0, 1)), b('Z ▼', mv(0, 0, -1)), sel)));
+    };
+    const pos = h('div', { class: 'wz-pos' }, conn ? `Now at  X ${ctl.wpos.x.toFixed(2)}  Y ${ctl.wpos.y.toFixed(2)}  Z ${ctl.wpos.z.toFixed(2)}` : '');
+    const xy0 = O.origin === 'material' || !O.origin ? 'the lower-left (front-left) corner of the material' : cam.ORIGINS[O.origin].toLowerCase() + ' of the design';
+    return [
+      { key: 'connect', title: 'Connect to the machine', ok: () => conn,
+        body: () => h('div', {}, h('p', {}, conn ? `Connected to ${ctl.transport.name}.` : 'Switch the C4 Pro on, plug in the USB cable and connect.'),
+          conn ? null : h('div', { class: 'row gap' }, btn('Connect', () => ws.toggleConnect(false), 'primary'), btn('Use the simulator', () => ws.toggleConnect(true)))) },
+      { key: 'secure', title: 'Secure your material', ok: () => this.done.secure,
+        body: () => h('div', {}, h('p', {}, `Clamp your ${cam.MATERIALS[O.material]?.name.toLowerCase() || 'material'} (${fmtNum(O.stockW, 1)} × ${fmtNum(O.stockH, 1)} × ${fmtNum(O.thickness, 1)} mm) flat on the bed. Keep clamps away from the carving area and below the bit's travel.`), check('secure', 'The material is clamped and the bed is clear')) },
+      { key: 'bit', title: 'Install the bit', ok: () => this.done.bit,
+        body: () => h('div', {}, h('p', {}, `Fit the ${cam.toolLabel(O.tool)} in the spindle collet and tighten it firmly.`), check('bit', 'The correct bit is installed')) },
+      { key: 'home', title: 'Home the machine (optional)', ok: () => true,
+        body: () => h('div', {}, h('p', {}, d.homing ? 'Homing drives each axis to its limit switch so the machine knows where it is. If your C4 Pro has no limit switches, skip this step.' : 'This machine is set up without limit switches, so homing is skipped.'),
+          d.homing ? h('div', { class: 'row gap' }, btn('Home now', async () => { await ctl.home(); }), btn('Unlock (skip homing)', () => ctl.unlock())) : null, h('p', { class: 'muted' }, `State: ${ctl.state}`)) },
+      { key: 'xy', title: 'Set X and Y zero', ok: () => this.done.xy,
+        body: () => h('div', {}, h('p', {}, `Jog the bit so its tip is exactly over ${xy0}.`), miniJog(), pos,
+          h('div', { class: 'row gap' }, btn('Set X/Y zero here', () => { ctl.zero('XY'); this.done.xy = true; }, 'primary'), this.done.xy ? h('span', { class: 'ok' }, '✓ X/Y zero set') : null)) },
+      { key: 'z', title: 'Set Z zero on the material surface', ok: () => this.done.z,
+        body: () => h('div', {}, h('p', {}, 'Use the touch plate, or lower the bit until it just pinches a sheet of paper on the material, then set Z zero.'),
+          h('div', { class: 'row gap' }, btn(`Probe with touch plate (${(d.probe || {}).plate ?? 15} mm)`, async () => { const p = d.probe || {}; const r = await ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 }); if (r.ok) this.done.z = true; }, 'primary')),
+          h('p', { class: 'muted' }, 'Paper method:'), miniJog(true), pos,
+          h('div', { class: 'row gap' }, btn('Set Z zero here', () => { ctl.zero('Z'); this.done.z = true; }), this.done.z ? h('span', { class: 'ok' }, '✓ Z zero set') : null)) },
+      { key: 'go', title: 'Ready to carve', ok: () => true,
+        body: () => h('div', {}, h('table', { class: 'wz-sum' },
+          ...[['File', j.name], ['Carving time', '≈ ' + formatDuration(j.est.seconds)], ['Deepest cut', fmtNum(-j.tp.cutBounds.minZ, 2) + ' mm'], ...(j.O ? [['Passes', ws.passNote.textContent.split('. Safe')[0]]] : []), ['Bit', cam.toolLabel(O.tool)], ['Feed / plunge', `${O.feed} / ${O.plunge} mm/min`], ['Spindle', `${O.rpm} rpm`]].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, h('b', {}, v))))),
+          ...(j.fromFile ? [] : (ws.checks || []).filter(c => c.level === 'warn' || c.level === 'danger').map(c => h('div', { class: 'rt-check ' + c.level }, (c.level === 'warn' ? '⚠ ' : '⛔ ') + c.msg))),
+          h('p', {}, 'The bit lifts to the safe height, the spindle starts, and carving begins. Wear eye and ear protection, use dust collection, and stay with the machine.'),
+          check('safety', 'I am wearing eye protection and will stay with the machine')) },
+    ];
+  }
+  open() {
+    if (!this.ws.job) return;
+    this.body = h('div', { class: 'wizard' });
+    this.m = modal({ title: 'Carve — step by step', width: 680, body: this.body, buttons: [], className: 'wz' });
+    this.app.ctl.addEventListener('status', this.onStatus = () => { if (this.body.isConnected) this.refreshPos(); else this.app.ctl.removeEventListener('status', this.onStatus); });
+    const ctl = this.app.ctl;
+    if (ctl.transport) this.i = 1;
+    this.render();
+  }
+  refreshPos() { const p = this.body.querySelector('.wz-pos'); const c = this.app.ctl; if (p && c.transport) p.textContent = `Now at  X ${c.wpos.x.toFixed(2)}  Y ${c.wpos.y.toFixed(2)}  Z ${c.wpos.z.toFixed(2)}`; }
+  render() {
+    const steps = this.steps(), s = steps[this.i];
+    const nav = h('ol', { class: 'wz-steps' }, ...steps.map((st, k) => h('li', { class: (k === this.i ? 'on ' : '') + (k < this.i || (st.ok() && k !== this.i && st.key !== 'go') ? 'done' : '') }, st.title)));
+    const back = h('button', { class: 'btn', type: 'button', disabled: this.i === 0 }, 'Back'); back.onclick = () => { this.i--; this.render(); };
+    const last = this.i === steps.length - 1;
+    const next = h('button', { class: 'btn ' + (last ? 'go' : 'primary'), type: 'button', disabled: !s.ok() || (last && !this.done.safety) }, last ? 'Start carving' : 'Next');
+    next.onclick = () => {
+      if (last) { this.close(); this.ws.startJob(); return; }
+      this.i++; this.render();
+    };
+    const skip = h('a', { href: '#', class: 'muted' }, 'Skip');
+    skip.onclick = e => { e.preventDefault(); this.i = Math.min(steps.length - 1, this.i + 1); this.render(); };
+    this.body.replaceChildren(nav, h('div', { class: 'wz-main' }, h('h3', {}, s.title), s.body(), h('div', { class: 'wz-nav row gap' }, back, h('span', { class: 'grow' }), s.key !== 'go' && s.key !== 'connect' ? skip : null, next)));
+  }
+  close() { this.m.close(null); }
+}
+
+// ---------------------------------------------------------------- sources
+function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url) { const id = 'a' + (n++); assets[id] = url; return id; } }; }
+
+async function pictureSource(name, dataURL) {
+  const im = await loadImageElement(dataURL);
+  let w = im.naturalWidth, hgt = im.naturalHeight;
+  const k = Math.min(1, 2400 / Math.max(w, hgt));
+  w = Math.max(1, Math.round(w * k)); hgt = Math.max(1, Math.round(hgt * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = hgt;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, w, hgt); g.drawImage(im, 0, 0, w, hgt);
+  const gray = toGray(g.getImageData(0, 0, w, hgt).data, w, hgt);
+  const thumb = h('img', { src: dataURL, alt: name });
+  return { kind: 'image', name, gray, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
+}
+
+function vectorSource(name, r) {
+  const polys = [];
+  for (const s of r.shapes) for (const p of worldPolys(s, null, 0.02)) if (p.pts.length > 1) polys.push({ closed: p.closed, pts: p.pts.map(([x, y]) => [x, -y]) });
+  let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+  for (const p of polys) for (const [x, y] of p.pts) { if (x < a) a = x; if (y < b) b = y; if (x > c) c = x; if (y > d) d = y; }
+  const natW = Math.max(1, c - a), natH = Math.max(1, d - b);
+  const norm = polys.map(p => ({ closed: p.closed, pts: p.pts.map(([x, y]) => [x - a, y - b]) }));
+  // thumbnail
+  const cv = document.createElement('canvas'), S = 240 / Math.max(natW, natH);
+  cv.width = Math.max(1, Math.round(natW * S)); cv.height = Math.max(1, Math.round(natH * S));
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  g.beginPath();
+  for (const p of norm) { p.pts.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x * S, cv.height - y * S)); if (p.closed) g.closePath(); }
+  g.fillStyle = '#222'; g.fill('evenodd'); g.strokeStyle = '#000'; g.stroke();
+  return { kind: 'vector', name, polys: norm, natW, natH, aspect: natW / natH, thumb: cv, warnings: r.warnings || [] };
+}
+
+export function routerGuide() {
+  const body = h('div', { class: 'guide' });
+  body.innerHTML = `
+    <h3>Carving with the AtomStack C4 Pro CNC router</h3>
+    <ol>
+      <li><b>Material</b> — pick what you are carving (wood, aluminium, ceramic tile, acrylic, mild steel and more) and type its width, length and depth (thickness). It must fit the 400 × 400 mm work area.</li>
+      <li><b>Bit and speeds</b> — choose the bit in the spindle and how many flutes it has. Beaver suggests starting feeds and speeds that keep the chip load in the safe range, so the bit neither rubs and overheats nor snaps. Change them if you like: each value is checked. A 1/8" ball nose gives smooth 3D carvings; a flat end mill is best for pockets and cut-outs; V-bits for fine engraving and steel; a diamond bit for tile.</li>
+      <li><b>Picture</b> — open any JPG, PNG, BMP, GIF, WebP, SVG or DXF (or drag it onto the window, or paste it).</li>
+      <li><b>What to carve</b> — 3D carving turns brightness into depth (dark = deep). Carve out, Engrave lines, Cut out and Cut inside use the picture's dark shapes.</li>
+      <li><b>Size and depth</b> — set how big and how deep. <b>Passes</b> splits the depth into several shallow passes so the bit never goes too deep at once: leave it on Automatic, or choose the number of passes yourself.</li>
+      <li><b>Check the 3D preview</b> — drag to orbit, right-drag to pan, scroll to zoom. Use Top (X/Y), Front (X/Z) and Side (Y/Z) for flat views, and Play to watch the bit move.</li>
+      <li><b>Save .nc</b> to keep the G-code, or click <b>Carve</b> to run it.</li>
+    </ol>
+    <h3>Zero and homing</h3>
+    <p><b>Home</b> sends <code>$H</code>: each axis runs to its limit switch. It only works when the controller has homing enabled (<code>$22=1</code>) and switches are fitted.
+    Without switches, skip homing and just set zero.</p>
+    <p><b>Zero X / Y / Z</b> sends <code>G10 L20 P1</code>, which makes the current position zero in the work coordinates. By default X0 Y0 is the <b>front-left corner of your material</b> and Z0 is the <b>top surface</b>.</p>
+    <p><b>Probe Z</b> uses a touch plate: put the plate under the bit, clip the lead on, and the bit is lowered slowly with <code>G38.2</code> until it touches. Z zero is set using the plate thickness from Router settings.</p>
+    <h3>Safety</h3>
+    <p>Clamp the material firmly, keep clamps out of the carving area, wear eye and ear protection, and never leave the machine running unattended. <b>Stop</b> holds the motion, then resets the controller and switches the spindle off.</p>
+    <p class="muted">Beaver writes plain, older-style GRBL G-code (G0/G1 only, no arcs or canned cycles, M3/M5 spindle control) that the C4 Pro controller and other GRBL 0.9/1.1 machines accept.</p>`;
+  modal({ title: 'CNC router quick start', body, width: 640, className: 'tall' });
+}
+
+export { fileFromBlob };

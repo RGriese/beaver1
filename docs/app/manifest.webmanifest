@@ -1,0 +1,28 @@
+{
+  "name": "Beaver",
+  "short_name": "Beaver",
+  "description": "Laser and CNC router software for the AtomStack C4 Pro: picture to .nc G-code, 3D cut preview and machine control.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1e2126",
+  "theme_color": "#1e2126",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

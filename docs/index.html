@@ -26,6 +26,13 @@
   .dl b { font-size: 21px; }
   .dl span { font-size: 14px; opacity: .85; }
   .more { text-align: center; font-size: 14px; color: var(--fg2); }
+  .web { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; max-width: 760px; margin: 4px auto 14px; padding: 14px 18px; border-radius: 14px; border: 1px dashed #4b5563; }
+  .web a.open { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--fg); font-weight: 600; text-decoration: none; }
+  .web a.open:hover { border-color: #6b7280; }
+  .web a.open svg { width: 20px; height: 20px; }
+  .web span { font-size: 14px; color: var(--fg2); }
+  .web button { font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg2); cursor: pointer; }
+  .web button:hover { color: var(--fg); border-color: #6b7280; }
   .shot { margin: 40px auto 8px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 20px 60px rgba(0,0,0,.45); }
   .shot img { display: block; width: 100%; height: auto; }
   h2 { font-size: 26px; margin: 56px 0 16px; }
@@ -33,7 +40,7 @@
   .feature { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
   .feature h3 { margin: 0 0 6px; font-size: 17px; }
   .feature p { margin: 0; color: var(--fg2); font-size: 15px; }
-  .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
   .step { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
   .step h3 { margin: 0 0 8px; font-size: 18px; }
   .step ol { margin: 0; padding-left: 20px; }
@@ -60,6 +67,14 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="5" width="15" height="10" rx="1.5"/><path d="M2.5 18.5h19l-1.5-3.5h-16z"/></svg>
         <b>Download for Mac</b><span>macOS 12 or newer · Intel and Apple Silicon</span>
       </a>
+    </div>
+    <div class="web">
+      <a class="open" id="open-web" href="app/">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+        Open Beaver in your browser
+      </a>
+      <span>Nothing to install. Use Chrome or Edge on a computer to control the machine.</span>
+      <button type="button" id="copy-web">Copy link to share</button>
     </div>
     <p class="more">Other options: <a id="dl-portable" href="#">portable Windows version</a> (no install, runs from a USB stick) · <a id="all-releases" href="#">all versions and release notes</a> · <a id="source" href="#">source code</a></p>
     <p class="version" id="version"></p>
@@ -97,6 +112,15 @@
       </ol>
       <p class="note">To remove it: drag Beaver from Applications to the Trash, or use Help → Uninstall Beaver… in the app.</p>
     </div>
+    <div class="step">
+      <h3>In your browser</h3>
+      <ol>
+        <li>Open the <a href="app/">web version</a> in <b>Google Chrome</b> or <b>Microsoft Edge</b> on a computer.</li>
+        <li>Click <b>Connect</b> and pick the C4 Pro's port (often <b>USB‑SERIAL CH340</b>). Next time Beaver remembers it.</li>
+        <li>Optional: click the install icon at the right of the address bar to add Beaver to your Start menu or Dock. It also works offline after the first visit.</li>
+      </ol>
+      <p class="note">Keep the tab open while a carve runs: closing it stops the machine. Safari, Firefox, phones and tablets can design and save <code>.nc</code> files but can't control the machine. Your designs and settings stay in your own browser.</p>
+    </div>
   </div>
   <p class="note">Windows and macOS show a warning the first time because Beaver isn't signed with a paid publisher certificate. Connect the C4 Pro by USB, click <b>Connect</b> and pick its port; try the built‑in <b>Simulator</b> first if you like. Always test on scrap material and never leave a running machine unattended.</p>
 
@@ -125,6 +149,14 @@
     if (dmg) document.getElementById('dl-mac').href = dmg.browser_download_url;
     if (r.tag_name) document.getElementById('version').textContent = `Latest version ${r.tag_name.replace(/^v/, '')}, released ${new Date(r.published_at).toLocaleDateString()}`;
   }).catch(() => {});
+  // share link for the web version
+  const webURL = new URL('app/', location.href).href;
+  document.getElementById('copy-web').onclick = async e => {
+    const btn = e.currentTarget;
+    try { await navigator.clipboard.writeText(webURL); btn.textContent = 'Link copied'; }
+    catch { prompt('Copy this link:', webURL); }
+    setTimeout(() => { btn.textContent = 'Copy link to share'; }, 2500);
+  };
 </script>
 </body>
 </html>
