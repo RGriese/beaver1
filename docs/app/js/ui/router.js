@@ -8,7 +8,7 @@ import { formatDuration } from '../core/estimate.js';
 import { importSVG } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
 import { worldPolys } from '../core/shapes.js';
-import { toGray, toInk, looksLikeLineArt, loadImageElement } from '../core/image.js';
+import { toGray, toInk, looksLikeLineArt, loadImageElement, colorLayers, defaultLayerDepths } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice } from '../core/settings.js';
 import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
@@ -24,6 +24,7 @@ const OP_INFO = {
   photo: { title: 'Photo engraving', text: 'Sharp V-bit lines that get wider where the picture is darker. The best choice for photos and portraits.', bit: 'v30', depth: 0.6 },
   relief: { title: '3D carving', text: 'Dark areas are carved deeper — great for photos, logos with shading and lithophane-style reliefs.', bit: 'ball-3175', depth: 3 },
   pocket: { title: 'Carve out', text: 'Clears the dark areas to a flat depth, like a sign or an inlay pocket.', bit: 'flat-3175', depth: 2 },
+  layers: { title: 'Colour layers', text: 'Each colour of the picture is a layer, and you choose how deep each one is cut.', bit: 'flat-3175', depth: 3 },
   outline: { title: 'Engrave lines', text: 'Follows the outlines of the dark areas, like drawing with the bit.', bit: 'v60', depth: 1 },
   outside: { title: 'Cut out', text: 'Cuts the shape out of the material along the outside, with tabs to hold it.', bit: 'flat-3175', depth: null },
   inside: { title: 'Cut inside', text: 'Cuts along the inside of the outlines, e.g. to cut holes.', bit: 'flat-3175', depth: null },
@@ -114,7 +115,7 @@ export class RouterWorkspace {
       pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
     // how the colours are read: photos by brightness, cartoons and logos by their black ink
     this.colorForm = form([
-      { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: () => this.src?.kind === 'image' },
+      { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: o => this.src?.kind === 'image' && o.op !== 'layers' },
     ], O, { prefs: app.prefs, onChange: () => this.changed() });
     this.forms.push(this.colorForm);
     // 4. what to carve
@@ -131,9 +132,9 @@ export class RouterWorkspace {
       { key: 'placeX', label: 'From left edge', type: 'len' },
       { key: 'placeY', label: 'From front edge', type: 'len' },
       { type: 'button', label: 'Centre on material', onClick: () => { this.centre(); } },
-      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' },
-      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => o.op !== 'photo' },
-      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && o.op !== 'photo' },
+      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' && o.op !== 'layers' },
+      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => o.op !== 'photo' && o.op !== 'layers' },
+      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && o.op !== 'photo' && o.op !== 'layers' },
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
       { key: 'darkIsDeep', label: 'Dark areas are deepest', type: 'check', show: o => o.op === 'relief' },
@@ -143,12 +144,12 @@ export class RouterWorkspace {
     this.forms.push(this.sizeForm);
     // 6. picture adjustments
     this.adjForm = form([
-      { key: 'brightness', label: 'Brightness', type: 'range', min: -100, max: 100 },
-      { key: 'contrast', label: 'Contrast', type: 'range', min: -100, max: 100 },
-      { key: 'gamma', label: 'Gamma', type: 'range', min: 0.2, max: 3, step: 0.05 },
-      { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4 },
-      { key: 'invert', label: 'Invert (swap light and dark)', type: 'check' },
-      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => o.op !== 'relief' && o.op !== 'photo' },
+      { key: 'brightness', label: 'Brightness', type: 'range', min: -100, max: 100, show: o => o.op !== 'layers' },
+      { key: 'contrast', label: 'Contrast', type: 'range', min: -100, max: 100, show: o => o.op !== 'layers' },
+      { key: 'gamma', label: 'Gamma', type: 'range', min: 0.2, max: 3, step: 0.05, show: o => o.op !== 'layers' },
+      { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4, show: o => o.op !== 'layers' },
+      { key: 'invert', label: 'Invert (swap light and dark)', type: 'check', show: o => o.op !== 'layers' },
+      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => !['relief', 'photo', 'layers'].includes(o.op) },
       { key: 'traceSmooth', label: 'Outline smoothing', type: 'range', min: 0, max: 3, show: o => o.op !== 'relief' && o.op !== 'photo' },
     ], O, { prefs: app.prefs, onChange: () => this.changed(), live: false });
     this.forms.push(this.adjForm);
@@ -175,7 +176,7 @@ export class RouterWorkspace {
       step(1, 'Material', matForm, this.matTip, this.bedMap),
       step(2, 'Bit and speeds', bitForm, this.speedCard, this.speedForm),
       step(3, 'Picture', this.thumb, this.picTools, this.colorForm, this.srcInfo),
-      step(4, 'What to carve', this.opCards, this.opNote = h('div', { class: 'rt-passes', style: 'display:none' })),
+      step(4, 'What to carve', this.opCards, this.opNote = h('div', { class: 'rt-passes', style: 'display:none' }), this.layerPanel = h('div', { class: 'rt-layers', style: 'display:none' })),
       step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
       fold('Picture adjustments', this.adjForm),
       fold('Advanced settings', this.advForm),
@@ -303,7 +304,7 @@ export class RouterWorkspace {
       O.bit = id; this.applyBit(id); O.bitManual = false;
       notes.push(`bit changed to ${cam.TOOL_PRESETS.find(t => t.id === id).name}`);
     }
-    if (m.engraveOnly && ['outside', 'inside', 'pocket'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
+    if (m.engraveOnly && ['outside', 'inside', 'pocket', 'layers'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
     if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) { O.depth = m.maxDepth; notes.push(`depth set to ${m.maxDepth} mm`); }
     if (notes.length) toast(`${m.name}: ${notes.join(', ')}.`, 'info', 6000);
   }
@@ -320,9 +321,13 @@ export class RouterWorkspace {
     this.changed();
   }
   highlightOp() {
-    this.opCards?.querySelectorAll('.rt-op').forEach(c => c.classList.toggle('on', c.dataset.op === this.O.op));
+    this.opCards?.querySelectorAll('.rt-op').forEach(c => {
+      c.classList.toggle('on', c.dataset.op === this.O.op);
+      if (c.dataset.op === 'layers') c.style.display = this.src?.kind === 'vector' ? 'none' : '';   // needs the colours of a picture
+    });
+    this.renderLayers();
     // cartoons and logos: the fine black lines need a pointed bit
-    const lineArt = this.src?.kind === 'image' && this.O.colors === 'ink';
+    const lineArt = this.src?.kind === 'image' && this.O.colors === 'ink' && this.O.op !== 'layers';
     if (this.opNote) {
       this.opNote.style.display = lineArt ? '' : 'none';
       this.opNote.textContent = lineArt ? (['photo', 'outline'].includes(this.O.op)
@@ -330,10 +335,54 @@ export class RouterWorkspace {
         : '💡 For a cartoon or logo, Photo engraving (sharpest) or Engrave lines keep the fine black lines. Carve out and 3D carving need a bit narrower than the lines, so thin lines are lost.') : '';
     }
   }
+  /** Split the picture into colour layers and give them starting depths. */
+  makeLayers() {
+    const src = this.src;
+    if (src?.kind !== 'image' || !src.lrgba) return;
+    src.layers = colorLayers(src.lrgba, src.lw, src.lh, +this.O.layerCount || 0);
+    const max = Math.min(3, Math.max(0.5, Math.round((+this.O.thickness || 12) * 0.5 * 10) / 10));
+    this.O.layerDepths = defaultLayerDepths(src.layers, max);
+    this.layersShown = null;
+  }
+  /** The list of colours with a depth for each (Colour layers only). */
+  renderLayers() {
+    const P = this.layerPanel, L = this.src?.layers, O = this.O;
+    if (!P) return;
+    const on = O.op === 'layers' && !!L;
+    P.style.display = on ? '' : 'none';
+    if (!on) return;
+    if (this.layersShown === L) { this.layerForm?.refresh(); return; }
+    this.layersShown = L;
+    if (O.layerDepths.length !== L.colors.length) this.O.layerDepths = defaultLayerDepths(L, 3);
+    const count = h('select', {}, h('option', { value: '0' }, `Found by itself (${L.colors.filter(c => !c.bg).length})`), ...[2, 3, 4, 5, 6, 7, 8, 10, 12].map(n => h('option', { value: String(n) }, String(n))));
+    count.value = String(+O.layerCount || 0);
+    count.onchange = () => { O.layerCount = +count.value; this.makeLayers(); this.renderLayers(); this.changed(); };
+    this.layerForm = form(L.colors.map((c, i) => ({ key: `layerDepths.${i}`, label: c.name, type: 'len', min: 0, help: `${c.name}: ${fmtNum(c.share * 100, 1)} % of the picture. 0 = not cut.` })), O, { prefs: this.app.prefs, onChange: () => this.changed() });
+    [...this.layerForm.children].forEach((row, i) => {
+      const c = L.colors[i]; if (!c) return;
+      const sw = h('i', { class: 'rt-swatch' + (c.bg ? ' bg' : '') }); if (!c.bg) sw.style.background = `rgb(${c.rgb.join(',')})`;
+      row.firstChild?.prepend(sw);
+      row.firstChild?.append(h('small', { class: 'muted' }, ` ${c.share < 0.001 ? '<0.1' : fmtNum(c.share * 100, 1)} %`));
+    });
+    P.replaceChildren(
+      h('label', { class: 'field' }, h('span', {}, 'Colours'), count),
+      h('div', { class: 'rt-layer-head muted' }, 'Depth of each colour (0 = not cut)'),
+      this.layerForm,
+      h('div', { class: 'rt-passes' }, '💡 Lighter colours start shallow and darker ones go deeper. Set two colours to the same depth to carve them as one. A flat bit cannot reach into parts narrower than itself.'));
+  }
   effectiveCam() {
     const O = structuredClone(this.O);
     if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
     if (O.op === 'photo') { O.depth = cam.photoMaxDepth(O); O.safePassDepth = O.passDepth; O.passDepth = O.depth; O.passCount = 1; return O; }
+    if (O.op === 'layers') {
+      // every colour to its own depth, each band in equal passes no deeper than the safe depth
+      const colors = this.src?.layers?.colors || [], d = colors.map((c, i) => Math.abs(+O.layerDepths[i] || 0));
+      const steps = [...new Set(d.filter(v => v > 0))].sort((a, b) => a - b);
+      O.depth = steps.length ? steps[steps.length - 1] : 0; O.safePassDepth = O.passDepth;
+      O.passCount = steps.reduce((n, v, k) => n + Math.max(1, Math.ceil((v - (steps[k - 1] || 0)) / (+O.passDepth || 1) - 1e-9)), 0);
+      O.layerList = colors.map((c, i) => ({ name: c.name, depth: d[i] }));
+      return O;
+    }
     // split the depth into equal passes (no deeper than the safe depth per pass, or the chosen count)
     const depth = O.op === 'relief' ? Math.max(0, Math.abs(+O.depth || 0) - (+O.leave || 0)) : Math.abs(+O.depth || 0);
     if (depth > 0) { const p = cam.passPlan({ ...O, depth }); O.safePassDepth = O.passDepth; O.passDepth = p.each; O.passCount = p.passes; }
@@ -348,7 +397,11 @@ export class RouterWorkspace {
     const lv = Array.from({ length: n }, (_, i) => fmtNum(Math.min(E.passDepth * (i + 1), Math.abs(+E.depth || 0) || Infinity), 2));
     const steps = (n > 6 ? [...lv.slice(0, 2), '…', ...lv.slice(-2)] : lv).join(' → ') + ' mm';
     this.passNote.className = 'rt-passes' + (E.passDepth > S.passDepth * 1.25 ? ' warn' : '');
-    this.passNote.textContent = O.op === 'photo'
+    this.passNote.textContent = O.op === 'layers'
+      ? ((E.layerList || []).some(l => l.depth > 0)
+        ? `${E.layerList.filter(l => l.depth > 0).length} colour layers, shallowest first: ${E.layerList.filter(l => l.depth > 0).sort((a, b) => a.depth - b.depth).map(l => `${l.name} ${fmtNum(l.depth, 2)} mm`).join(' → ')}. ${E.passCount} passes in all, none deeper than ${fmtNum(S.passDepth, 2)} mm. Colours set to 0 are not cut.`
+        : 'Give each colour you want carved a depth below.')
+      : O.op === 'photo'
       ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
       : O.op === 'relief'
       ? `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
@@ -456,9 +509,11 @@ export class RouterWorkspace {
       this.src = src;
       if (src.kind === 'image') {
         this.O.colors = src.lineArt ? 'ink' : 'brightness';
-        if (src.lineArt) toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
+        this.makeLayers();
+        if (src.lineArt && this.O.op !== 'layers') toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
       }
       const O = this.O;
+      if (src.kind === 'vector' && O.op === 'layers') this.setOp('pocket');   // a drawing has no colours to layer
       // size: fit into 80 % of the material, keep proportions, centre it
       let w = src.natW || O.stockW * 0.8, hh = w / src.aspect;
       const k = Math.min(1, O.stockW * 0.8 / w, O.stockH * 0.8 / hh);
@@ -1028,6 +1083,10 @@ export function rotateSource(src, dir) {
     const turn = gray => { const g = new Float32Array(w * H); for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) g[y * H + x] = cw ? gray[(H - 1 - x) * w + y] : gray[x * w + (w - 1 - y)]; return g; };
     Object.assign(out, { gray: turn(src.gray), w: H, h: w, pw: src.ph, ph: src.pw });
     if (src.grayInk) out.grayInk = turn(src.grayInk);
+    // colour layers: the picture copy (4 values a pixel) and the colour of each pixel
+    const turnN = (a, w, H, n, T) => { const g = new T(w * H * n); for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) { const s = (cw ? (H - 1 - x) * w + y : x * w + (w - 1 - y)) * n, d = (y * H + x) * n; for (let c = 0; c < n; c++) g[d + c] = a[s + c]; } return g; };
+    if (src.lrgba) Object.assign(out, { lrgba: turnN(src.lrgba, src.lw, src.lh, 4, Uint8ClampedArray), lw: src.lh, lh: src.lw });
+    if (src.layers) out.layers = { ...src.layers, labels: turnN(src.layers.labels, src.layers.w, src.layers.h, 1, Uint8Array), w: src.layers.h, h: src.layers.w };
   } else {
     const W = src.natW, H = src.natH;                              // Y up, origin at the lower left
     out.polys = src.polys.map(p => ({ closed: p.closed, pts: p.pts.map(([x, y]) => cw ? [y, W - x] : [H - y, x]) }));
@@ -1056,8 +1115,13 @@ async function pictureSource(name, dataURL) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, w, hgt); g.drawImage(im, 0, 0, w, hgt);
   const rgba = g.getImageData(0, 0, w, hgt).data;
   const gray = toGray(rgba, w, hgt), grayInk = toInk(rgba, w, hgt), lineArt = looksLikeLineArt(rgba);
+  // colour layers: up to 1000 px, see-through parts kept
+  const kl = Math.min(1, 1000 / Math.max(w, hgt)), lw = Math.max(1, Math.round(w * kl)), lh = Math.max(1, Math.round(hgt * kl));
+  const cl = document.createElement('canvas'); cl.width = lw; cl.height = lh;
+  const gl = cl.getContext('2d', { willReadFrequently: true }); gl.drawImage(im, 0, 0, lw, lh);
+  const lrgba = gl.getImageData(0, 0, lw, lh).data;
   const thumb = h('img', { src: dataURL, alt: name });
-  return { kind: 'image', name, gray, grayInk, lineArt, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
+  return { kind: 'image', name, gray, grayInk, lineArt, lrgba, lw, lh, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
 }
 
 function vectorSource(name, r) {

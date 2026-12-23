@@ -338,6 +338,10 @@ body.mode-router .sb-pos { display: none; }
 .rt-check.info { color: #7cb8ff; }
 .rt-passes { font-size: 12px; color: var(--fg2); background: var(--bg2); border-radius: 6px; padding: 6px 8px; }
 .rt-passes.warn { color: var(--warn); }
+.rt-layers { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.rt-layer-head { font-size: 12px; margin-top: 2px; }
+.rt-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; border: 1px solid rgba(255,255,255,.35); flex: none; }
+.rt-swatch.bg { background: repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 50% / 8px 8px; }
 .rt-2d-note { position: absolute; left: 10px; bottom: 8px; right: 10px; font-size: 11px; color: var(--fg3); pointer-events: none; }
 
 /* touch-plate probe dialog */

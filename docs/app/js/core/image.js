@@ -213,3 +213,157 @@ export async function assetGray(assetId, dataURL) {
   return g;
 }
 export function cachedGray(assetId) { return grayCache.get(assetId); }
+
+// ---------------------------------------------------------------- colour layers
+const lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+/** sRGB 0..255 → CIE Lab (D65), so that colour distances match what the eye sees. */
+export function rgbToLab(r, g, b) {
+  const R = lin(r), G = lin(g), B = lin(b);
+  const f = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = f(0.2126 * R + 0.7152 * G + 0.0722 * B), z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+/** A plain name for a colour: Black, White, Grey, Red, Dark blue, Light pink… */
+export function colorName(r, g, b) {
+  const [L, A, B] = rgbToLab(r, g, b), C = Math.hypot(A, B);
+  if (L < 18) return 'Black';
+  if (C < 10) return L > 88 ? 'White' : L > 65 ? 'Light grey' : L > 35 ? 'Grey' : 'Dark grey';
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn || 1;
+  let hue = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  hue = (hue * 60 + 360) % 360;
+  let name = hue < 15 ? 'Red' : hue < 40 ? 'Orange' : hue < 70 ? 'Yellow' : hue < 160 ? 'Green' : hue < 195 ? 'Teal' : hue < 255 ? 'Blue' : hue < 290 ? 'Purple' : hue < 335 ? 'Magenta' : 'Red';
+  if (name === 'Orange' && L < 45) name = 'Brown';
+  if ((name === 'Red' || name === 'Magenta') && L > 70) name = 'Pink';
+  return L < 35 && name !== 'Brown' ? 'Dark ' + name.toLowerCase() : L > 80 && name !== 'Pink' && name !== 'Yellow' ? 'Light ' + name.toLowerCase() : name;
+}
+
+/**
+ * Split a picture into its main colours.
+ * rgba: the picture's pixels (alpha kept). count: how many colours, or 0 to find them by itself (up to 8).
+ * Returns { colors: [{ rgb:[r,g,b], name, share, bg }], labels } with one label per pixel, lightest colour first.
+ * A transparent background is a layer of its own (bg: true), so white parts of the picture are not mixed up with it.
+ */
+export function colorLayers(rgba, w, h, count = 0) {
+  const N = w * h;
+  let transparent = 0;
+  for (let i = 0; i < N; i++) if (rgba[i * 4 + 3] < 128) transparent++;
+  const hasBg = transparent / N > 0.02;
+  // the colours of the visible pixels, as Lab, counted per 15-bit colour
+  const key = i => ((rgba[i * 4] >> 3) << 10) | ((rgba[i * 4 + 1] >> 3) << 5) | (rgba[i * 4 + 2] >> 3);
+  const hist = new Map();
+  for (let i = 0; i < N; i++) {
+    if (hasBg && rgba[i * 4 + 3] < 128) continue;
+    const a = rgba[i * 4 + 3] / 255, k = hasBg ? key(i) : (((rgba[i * 4] * a + 255 * (1 - a)) >> 3) << 10) | (((rgba[i * 4 + 1] * a + 255 * (1 - a)) >> 3) << 5) | ((rgba[i * 4 + 2] * a + 255 * (1 - a)) >> 3);
+    hist.set(k, (hist.get(k) || 0) + 1);
+  }
+  const keys = [...hist.keys()], weights = keys.map(k => hist.get(k));
+  const rgbOf = k => [((k >> 10) & 31) * 8 + 4, ((k >> 5) & 31) * 8 + 4, (k & 31) * 8 + 4];
+  const labs = keys.map(k => rgbToLab(...rgbOf(k)));
+  const want = count > 0 ? Math.max(1, count - (hasBg ? 1 : 0)) : 8;
+  const d2 = (p, q) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2;
+  // k-means++ start (repeatable: the most common colour first, then the farthest weighted)
+  let centres = [];
+  if (labs.length) {
+    let best = 0; weights.forEach((v, i) => { if (v > weights[best]) best = i; });
+    centres.push(labs[best].slice());
+    const dist = labs.map(p => d2(p, centres[0]));
+    while (centres.length < Math.min(want, labs.length)) {
+      let bi = -1, bv = 0;
+      for (let i = 0; i < labs.length; i++) { const v = dist[i] * Math.sqrt(weights[i]); if (v > bv) { bv = v; bi = i; } }
+      if (bi < 0) break;
+      centres.push(labs[bi].slice());
+      for (let i = 0; i < labs.length; i++) dist[i] = Math.min(dist[i], d2(labs[i], labs[bi]));
+    }
+  }
+  const assign = new Int32Array(labs.length);
+  const run = () => {
+    for (let it = 0; it < 25; it++) {
+      let moved = 0;
+      for (let i = 0; i < labs.length; i++) {
+        let bc = 0, bd = Infinity;
+        for (let c = 0; c < centres.length; c++) { const v = d2(labs[i], centres[c]); if (v < bd) { bd = v; bc = c; } }
+        if (assign[i] !== bc) { assign[i] = bc; moved++; }
+      }
+      const sum = centres.map(() => [0, 0, 0, 0]);
+      for (let i = 0; i < labs.length; i++) { const s = sum[assign[i]], wt = weights[i]; s[0] += labs[i][0] * wt; s[1] += labs[i][1] * wt; s[2] += labs[i][2] * wt; s[3] += wt; }
+      centres = centres.map((c, j) => sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : c);
+      if (!moved && it) break;
+    }
+  };
+  run();
+  if (!(count > 0)) {
+    // found by itself: join colours that look alike, fold blends (shading, anti-aliased edges) into the
+    // nearer of the two colours they lie between, and drop specks
+    const total = weights.reduce((a, b) => a + b, 0) || 1;
+    const blendOf = (c, share) => {
+      for (let a = 0; a < centres.length; a++) for (let b = a + 1; b < centres.length; b++) {
+        if (a === c || b === c || share[c] > 0.25 * Math.min(share[a], share[b])) continue;
+        const A = centres[a], B = centres[b], C = centres[c], ab = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], L2 = d2(A, B);
+        const t = ((C[0] - A[0]) * ab[0] + (C[1] - A[1]) * ab[1] + (C[2] - A[2]) * ab[2]) / (L2 || 1);
+        if (t > 0.03 && t < 0.97 && Math.sqrt(d2(C, [A[0] + t * ab[0], A[1] + t * ab[1], A[2] + t * ab[2]])) < Math.max(8, 0.12 * Math.sqrt(L2))) return true;
+      }
+      return false;
+    };
+    for (let changed = true; changed && centres.length > 1;) {
+      changed = false;
+      const share = centres.map(() => 0); for (let i = 0; i < labs.length; i++) share[assign[i]] += weights[i];
+      let pair = null, pd = Infinity;
+      for (let a = 0; a < centres.length; a++) for (let b = a + 1; b < centres.length; b++) { const v = d2(centres[a], centres[b]); if (v < pd) { pd = v; pair = [a, b]; } }
+      const bySize = centres.map((c, i) => i).sort((a, b) => share[a] - share[b]);
+      let drop = pd < 20 * 20 ? (share[pair[0]] < share[pair[1]] ? pair[0] : pair[1]) : -1;
+      if (drop < 0) drop = bySize.find(i => blendOf(i, share)) ?? -1;
+      if (drop < 0) drop = bySize.find(i => share[i] / total < 0.001) ?? -1;
+      if (drop >= 0) { centres.splice(drop, 1); changed = true; run(); }
+    }
+  }
+  // label every pixel (a cache per 15-bit colour keeps this fast)
+  const cache = new Int16Array(32768).fill(-1), labels = new Uint8Array(N), bgLabel = centres.length;
+  const nearest = k => {
+    if (cache[k] >= 0) return cache[k];
+    const p = rgbToLab(...rgbOf(k)); let bc = 0, bd = Infinity;
+    for (let c = 0; c < centres.length; c++) { const v = d2(p, centres[c]); if (v < bd) { bd = v; bc = c; } }
+    return (cache[k] = bc);
+  };
+  for (let i = 0; i < N; i++) {
+    if (hasBg && rgba[i * 4 + 3] < 128) { labels[i] = bgLabel; continue; }
+    const a = rgba[i * 4 + 3] / 255;
+    labels[i] = nearest(hasBg ? key(i) : (((rgba[i * 4] * a + 255 * (1 - a)) >> 3) << 10) | (((rgba[i * 4 + 1] * a + 255 * (1 - a)) >> 3) << 5) | ((rgba[i * 4 + 2] * a + 255 * (1 - a)) >> 3));
+  }
+  // tidy anti-aliased edges: a pixel unlike all of its 4 neighbours, which agree, takes their colour
+  const out = labels.slice();
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, l = labels[i - 1];
+    if (labels[i] !== l && labels[i + 1] === l && labels[i - w] === l && labels[i + w] === l) out[i] = l;
+  }
+  // average colour and share of each layer, lightest first
+  const acc = Array.from({ length: centres.length + 1 }, () => [0, 0, 0, 0]);
+  for (let i = 0; i < N; i++) { const s = acc[out[i]]; s[0] += rgba[i * 4]; s[1] += rgba[i * 4 + 1]; s[2] += rgba[i * 4 + 2]; s[3]++; }
+  let colors = acc.map((s, j) => ({ j, rgb: s[3] ? [Math.round(s[0] / s[3]), Math.round(s[1] / s[3]), Math.round(s[2] / s[3])] : [255, 255, 255], share: s[3] / N, bg: j === bgLabel }))
+    .filter(c => c.share > 0 && (hasBg || !c.bg));
+  colors.sort((a, b) => (b.bg - a.bg) || rgbToLab(...b.rgb)[0] - rgbToLab(...a.rgb)[0]);
+  const remap = new Uint8Array(centres.length + 1); colors.forEach((c, n) => { remap[c.j] = n; });
+  for (let i = 0; i < N; i++) out[i] = remap[out[i]];
+  const seen = {};
+  colors = colors.map(c => {
+    let name = c.bg ? 'Background (see-through)' : colorName(...c.rgb);
+    seen[name] = (seen[name] || 0) + 1; if (seen[name] > 1) name += ' ' + seen[name];
+    return { rgb: c.rgb, name, share: c.share, bg: c.bg };
+  });
+  return { colors, labels: out, w, h };
+}
+
+/** Starting depths: the background (or the colour around the edge) is left uncut, darker colours go deeper. */
+export function defaultLayerDepths(layers, maxDepth) {
+  const { colors, labels, w, h } = layers;
+  let bg = colors.findIndex(c => c.bg);
+  if (bg < 0) {
+    const edge = new Array(colors.length).fill(0);
+    for (let x = 0; x < w; x++) { edge[labels[x]]++; edge[labels[(h - 1) * w + x]]++; }
+    for (let y = 0; y < h; y++) { edge[labels[y * w]]++; edge[labels[y * w + w - 1]]++; }
+    bg = edge.indexOf(Math.max(...edge));
+  }
+  const cut = colors.map((c, i) => i).filter(i => i !== bg);   // lightest first
+  const out = colors.map(() => 0);
+  cut.forEach((i, n) => { out[i] = Math.round((n + 1) / cut.length * maxDepth * 10) / 10; });
+  return out;
+}

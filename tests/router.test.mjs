@@ -409,3 +409,38 @@ test('multiple passes: equal step-downs, automatic or a chosen number of passes'
   const g = cam.routerGcode(chains, O, { sMax: 1000, spindleMaxRpm: 12000 }, { name: 't' }).text;
   assert.match(g, /\(4 passes, 1\.5 mm deep each\)/);
 });
+
+test('colour layers: each colour is cut to its own depth, shallowest first; the see-through background is never cut', async () => {
+  const img = await import('../src/js/core/image.js');
+  // 60 x 40 px picture: see-through background, a yellow block, a red block with a black square inside
+  const w = 60, h = 40, rgba = new Uint8ClampedArray(w * h * 4);
+  const paint = (x0, y0, x1, y1, c) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) rgba.set(c, (y * w + x) * 4); };
+  paint(4, 8, 20, 32, [250, 230, 0, 255]); paint(28, 6, 56, 34, [220, 20, 30, 255]); paint(36, 14, 48, 26, [0, 0, 0, 255]);
+  const L = img.colorLayers(rgba, w, h, 0);
+  assert.deepEqual(L.colors.map(c => c.name), ['Background (see-through)', 'Yellow', 'Red', 'Black']);
+  const depths = img.defaultLayerDepths(L, 3);
+  assert.deepEqual(depths, [0, 1, 2, 3]);
+  const opaque = rgba.map((v, i) => rgba[i - (i % 4) + 3] ? v : 255);   // see-through → white
+  const Lw = img.colorLayers(opaque, w, h, 0);
+  assert.deepEqual(Lw.colors.map(c => c.name), ['White', 'Yellow', 'Red', 'Black']);
+  assert.deepEqual(img.defaultLayerDepths(Lw, 3), [0, 1, 2, 3], 'without see-through parts, the colour around the edge is left uncut');
+  // 1 px = 1 mm; picture Y runs down, toolpath Y up
+  const O = { ...cam.defaultCam(), op: 'layers', width: 60, height: 40, tool: { type: 'flat', dia: 1, flutes: 2 }, passDepth: 1, layerDepths: depths, safeZ: 5, minArea: 0 };
+  const r = await cam.layersToolpath({ layers: L }, O);
+  const inside = ([x, y], x0, y0, x1, y1) => x > x0 - 0.01 && x < x1 + 0.01 && 40 - y > y0 - 0.01 && 40 - y < y1 + 0.01;
+  const cut = r.chains.flatMap(c => c.pts).filter(p => p[2] < -1e-6);
+  assert.ok(cut.length > 50);
+  assert.equal(Math.min(...cut.map(p => p[2])), -3, 'black reaches 3 mm and nothing goes deeper');
+  for (const p of cut) {
+    assert.ok(inside(p, 4, 8, 20, 32) || inside(p, 28, 6, 56, 34), `cut ${p} lies outside the coloured parts`);
+    if (p[2] < -1 - 1e-6) assert.ok(inside(p, 28, 6, 56, 34), 'deeper than 1 mm only in red and black');
+    if (p[2] < -2 - 1e-6) assert.ok(inside(p, 36, 14, 48, 26), 'deeper than 2 mm only in black');
+  }
+  assert.deepEqual([...new Set(cut.map(p => p[2]))].sort((a, b) => b - a), [-1, -2, -3]);
+  // nothing to cut
+  const none = await cam.layersToolpath({ layers: L }, { ...O, layerDepths: [0, 0, 0, 0] });
+  assert.equal(none.chains.length, 0); assert.match(none.warnings[0], /nothing is cut/);
+  // the header lists the layers
+  const g = cam.routerGcode(r.chains, { ...O, depth: 3, layerList: L.colors.map((c, i) => ({ name: c.name, depth: depths[i] })) }, device, { name: 'layers' });
+  assert.match(g.text, /\(Layer Red: 2 mm deep\)/); assert.match(g.text, /\(Layer Background - see-through: not cut\)/);
+});

@@ -7,7 +7,7 @@
 import { resample, adjust } from './image.js';
 import { traceMask, maskFromGray } from './trace.js';
 import { offsetPolys, boolean } from './clip.js';
-import { pointInPoly } from './geom.js';
+import { pointInPoly, simplify } from './geom.js';
 
 export const TOOL_TYPES = { flat: 'Flat end mill', ball: 'Ball nose', vbit: 'V-bit' };
 
@@ -154,6 +154,7 @@ export const OPERATIONS = {
   photo: 'Photo engraving (V-bit lines, wider where darker)',
   relief: '3D relief carving (grey levels → depth)',
   pocket: 'Pocket (clear the dark areas)',
+  layers: 'Colour layers (each colour to its own depth)',
   outline: 'Engrave outlines (on the line)',
   outside: 'Cut out — outside the line',
   inside: 'Cut — inside the line',
@@ -164,6 +165,8 @@ export function defaultCam() {
     op: 'relief',
     colors: 'brightness',   // 'brightness' (photos) | 'ink' (black lines only: cartoons, logos)
     bitSizes: {},           // the user's own measurements per bit preset: { id: { dia, angle, tip, flutes } }
+    layerCount: 0,          // colour layers: how many colours (0 = found by itself)
+    layerDepths: [],        // colour layers: the depth of each colour, in the order of the picture's colours
     width: 100, height: 100, lockAspect: true,
     // material (stock) and where the design sits on it; X0 Y0 = lower-left corner of the material
     material: 'wood', autoFeeds: true,
@@ -660,7 +663,9 @@ function loopWithTabs(pts, z, tabs) {
 export function vectorToolpath(polys, O) {
   const warnings = [];
   const dia = +O.tool.dia, R = dia / 2;
-  const levels = depthLevels(O.depth, O.passDepth);
+  // topDepth: start below the surface (a colour layer under a shallower one already cut)
+  const top = Math.abs(+O.topDepth || 0);
+  const levels = depthLevels(Math.abs(+O.depth || 0) - top, O.passDepth).map(z => z - top);
   if (!levels.length) return { chains: [], warnings: ['Cut depth is 0.'] };
   const conventional = O.direction !== 'climb';
   const closed = polys.filter(p => p.closed && p.pts.length > 2);
@@ -670,11 +675,14 @@ export function vectorToolpath(polys, O) {
   if (O.tool.type === 'vbit' && O.op !== 'outline') warnings.push('A V-bit cuts a tapered wall; the size of pockets and cut-outs is set by its widest point.');
 
   if (O.op === 'pocket') {
-    const D = offsetPolys(region, -R, 'round');
+    // rings are simplified to 0.03 mm: far finer than the bit shows, and without it the rounded corners of
+    // each ring inward pile up into points 0.05 mm apart, which slows the machine down
+    const tidy = ps => ps.map(p => ({ closed: true, pts: simplify(p.pts.concat([p.pts[0]]), 0.03).slice(0, -1) })).filter(p => p.pts.length > 2);
+    const D = tidy(offsetPolys(region, -R, 'round'));
     if (!D.length) return { chains, warnings: ['The dark areas are narrower than the tool, so nothing can be pocketed. Use a smaller tool or a bigger size.'] };
     const so = Math.max(0.05, (+O.stepover || 40) / 100 * dia);
     const sets = [D];
-    for (let k = 0; k < 4000; k++) { const nx = offsetPolys(sets[sets.length - 1], -so, 'round'); if (!nx.length) break; sets.push(nx); }
+    for (let k = 0; k < 4000; k++) { const nx = tidy(offsetPolys(sets[sets.length - 1], -so, 'round')); if (!nx.length) break; sets.push(nx); }
     let cur = [0, 0];
     for (const lv of levels) {
       let prevEnd = null;
@@ -796,6 +804,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   if (O.material && MATERIALS[O.material]) L.push(`(Material: ${ascii(MATERIALS[O.material].name)}, ${fmt(+O.stockW || O.width)} x ${fmt(+O.stockH || O.height)} x ${fmt(+O.thickness || 0)} mm)`);
   L.push(`(Design ${fmt(O.width)} x ${fmt(O.height)} mm, depth ${fmt(Math.abs(O.depth))} mm. Feed ${Math.round(feed)}, plunge ${Math.round(plunge)} mm/min, ${Math.round(rpm)} rpm)`);
   if (O.op === 'photo') L.push(`(One pass: lines ${fmt(photoSpacing(O))} mm apart, grooves up to ${fmt(photoMaxDepth(O))} mm deep)`);
+  else if (O.op === 'layers') for (const l of O.layerList || []) L.push(`(Layer ${ascii(l.name)}: ${l.depth > 0 ? fmt(l.depth) + ' mm deep' : 'not cut'})`);
   else L.push(O.op === 'relief' ? `(Roughing step-down ${fmt(+O.passDepth || 0)} mm, then one finishing pass)` : `(${depthLevels(O.depth, O.passDepth).length} passes, ${fmt(+O.passDepth || Math.abs(O.depth))} mm deep each)`);
   L.push(`(X0 Y0 = ${ascii(ORIGINS[O.origin] || ORIGINS.material)}. Z0 = top of material.)`);
   if (meta.estimate) L.push(`(Estimated time ${ascii(meta.estimate)})`);
@@ -837,9 +846,49 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
 }
 
 /** One call for the UI: source + settings → { gcode, chains, warnings, surface } */
+/**
+ * Colour layers: each colour of the picture is cleared to its own depth (0 = left uncut).
+ * Cut in depth bands, shallowest first: a band is cleared wherever a colour goes at least that deep,
+ * so neighbouring colours are not left as thin walls between them.
+ */
+export async function layersToolpath(src, O, onProgress) {
+  const L = src.layers;
+  if (!L || !L.colors.length) return { chains: [], warnings: ['This carving type needs a picture with colours.'] };
+  const depths = L.colors.map((c, i) => Math.max(0, Math.abs(+(O.layerDepths || [])[i] || 0)));
+  const steps = [...new Set(depths.filter(d => d > 0).map(d => Math.round(d * 1000) / 1000))].sort((a, b) => a - b);
+  if (!steps.length) return { chains: [], warnings: ['Every colour layer is set to 0 mm, so nothing is cut. Give the colours to carve a depth.'] };
+  const { w, h, labels } = L, pxW = O.width / w, pxH = O.height / h;
+  const minAreaPx = Math.max(1, (+O.minArea || 0) / (pxW * pxH));
+  const safe = Math.abs(+O.safePassDepth || +O.passDepth || 1);
+  const chains = [], warnings = [], missed = [];
+  let top = 0;
+  for (let k = 0; k < steps.length; k++) {
+    const bottom = steps[k];
+    onProgress && onProgress(k / steps.length, `Layer ${k + 1} of ${steps.length}…`); await tick();
+    const deep = new Uint8Array(depths.length); depths.forEach((d, i) => { deep[i] = d >= bottom - 1e-6 ? 1 : 0; });
+    const mask = new Uint8Array(w * h); for (let i = 0; i < mask.length; i++) mask[i] = deep[labels[i]];
+    const loops = traceMask(mask, w, h, { simplifyTol: 0.6, minArea: minAreaPx, smooth: O.traceSmooth | 0 });
+    const polys = loops.map(l => ({ closed: true, pts: l.pts.map(([x, y]) => [x * pxW, (h - y) * pxH]) }));
+    const band = bottom - top, passes = Math.max(1, Math.ceil(band / safe - 1e-9));
+    const r = vectorToolpath(polys, { ...O, op: 'pocket', depth: bottom, topDepth: top, passDepth: band / passes });
+    chains.push(...r.chains);
+    const names = L.colors.filter((c, i) => depths[i] >= bottom - 1e-6).map(c => c.name.toLowerCase()).join(', ');
+    for (const wmsg of r.warnings) {
+      const m = /About (\d+) mm²/.exec(wmsg);
+      if (m) missed.push(`${m[1]} mm² at ${bottom} mm (${names})`);
+      else if (/narrower than the tool/.test(wmsg)) missed.push(`all of ${names} at ${bottom} mm`);
+      else if (!warnings.includes(wmsg)) warnings.push(wmsg);
+    }
+    top = bottom;
+  }
+  if (missed.length) warnings.push(`Parts narrower than the bit stay uncut: ${missed.join('; ')}. A smaller bit cuts more of the detail.`);
+  return { chains, warnings };
+}
+
 export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
   let res;
-  if (O.op === 'relief') res = await reliefToolpath(src, O, onProgress);
+  if (O.op === 'layers') res = await layersToolpath(src, O, onProgress);
+  else if (O.op === 'relief') res = await reliefToolpath(src, O, onProgress);
   else if (O.op === 'photo') res = await photoToolpath(src, O, onProgress);
   else {
     const polys = src.polys ? src.polys : traceSource(src, O);
