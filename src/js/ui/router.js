@@ -10,7 +10,7 @@ import { importDXF } from '../core/dxf.js';
 import { worldPolys } from '../core/shapes.js';
 import { toGray, loadImageElement } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice } from '../core/settings.js';
-import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron } from '../platform.js';
+import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
 import { SerialTransport } from '../machine/transport.js';
 import { createViewer } from './viewer3d.js';
@@ -501,8 +501,9 @@ export class RouterWorkspace {
       let t;
       if (sim) t = new SimulatorTransport({ router: true, version: '1.1h', speed: 1, width: d.width, height: d.height, homing: !!d.homing, zTravel: d.zTravel || 60 });
       else {
+        if (!hasSerial) { alertDialog('Use Chrome or Edge to control the machine', 'This browser cannot talk to USB devices. Open this page in Google Chrome or Microsoft Edge on a Windows, Mac or Linux computer (not a phone or tablet).\n\nYou can still design, preview and save .nc files here, and try everything with the Simulator.'); return; }
         if (isElectron && !choosePort && app.prefs.lastPort) setAutoPort(app.prefs.lastPort);
-        const port = await requestSerialPort();
+        const port = await requestSerialPort(choosePort);
         if (!port) return;
         t = new SerialTransport(port, +d.baud || 115200);
       }
@@ -588,6 +589,7 @@ export class RouterWorkspace {
       this.liveJob = j;
       this.viewer.setIndex(1);
       powerBlock(true);
+      if (!isElectron) toast('Keep this Beaver tab open until the carve finishes. Closing it stops the machine.', 'info', 8000);
     } catch (e) { alertDialog('Cannot start', e.message); }
   }
   refresh() {

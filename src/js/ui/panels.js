@@ -166,7 +166,7 @@ class LaserPanel {
         t = new SimulatorTransport({ version: d.dialect === 'legacy' && d.sMax === 255 ? '0.9j' : '1.1h', laserMode: d.dialect === 'grbl' || d.dialect === 'grblM3', speed: 1, width: d.width, height: d.height, homing: d.homing });
       } else {
         if (isElectron && !choosePort && app.prefs.lastPort) setAutoPort(app.prefs.lastPort);
-        const port = await requestSerialPort();
+        const port = await requestSerialPort(choosePort);
         if (!port) return;
         t = new SerialTransport(port, +app.device.baud || 115200);
       }

@@ -53,7 +53,9 @@ class App {
     P.loadSystemFonts().then(n => n && console.info(`${n} system font faces available`));
     this.offerRecovery();
     if (P.isElectron) P.bf.appInfo().then(i => { this.canUninstall = !!i.canUninstall; });
-    window.addEventListener('beforeunload', e => { if (!P.isElectron && this.doc.dirty) { e.preventDefault(); e.returnValue = ''; } });
+    // in a browser, closing the tab during a job stops the machine mid-cut
+    window.addEventListener('beforeunload', e => { if (!P.isElectron && (this.doc.dirty || this.ctl.job)) { e.preventDefault(); e.returnValue = ''; } });
+    if (!P.hasSerial) setTimeout(() => toast('This browser can design and save .nc files. To control the machine, open Beaver in Chrome or Microsoft Edge on a computer.', 'info', 9000), 1200);
   }
 
   on(type, fn) { this.bus.addEventListener(type, e => fn(e.detail)); }
@@ -534,6 +536,10 @@ class App {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  // hosted web version (built by tools/build-web.mjs): installable, works offline after the first visit
+  if (!P.isElectron && 'serviceWorker' in navigator && document.querySelector('meta[name="beaver-version"]')) {
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline support unavailable:', e.message));
+  }
   try { window.app = new App(); }
   catch (e) { console.error(e); document.body.innerHTML = `<pre style="color:#f88;padding:20px">Beaver failed to start:\n${e.stack || e}</pre>`; }
 });

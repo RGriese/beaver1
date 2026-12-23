@@ -1,0 +1,10 @@
+{
+  "hosting": {
+    "public": "dist/web",
+    "cleanUrls": false,
+    "headers": [
+      { "source": "**", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
+      { "source": "**/*.mjs", "headers": [{ "key": "Content-Type", "value": "text/javascript; charset=utf-8" }] }
+    ]
+  }
+}

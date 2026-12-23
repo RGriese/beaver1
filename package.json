@@ -13,7 +13,8 @@
     "dist": "electron-builder --win nsis portable",
     "dist:zip": "electron-builder --win zip",
     "dist:win": "node tools/build-win.mjs",
-    "dist:mac": "node tools/build-mac.mjs"
+    "dist:mac": "node tools/build-mac.mjs",
+    "build:web": "node tools/build-web.mjs"
   },
   "build": {
     "appId": "app.beaver.cnc",

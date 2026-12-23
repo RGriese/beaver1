@@ -9,7 +9,7 @@ import { generateGcode, parseGcodeMoves } from '../core/gcode.js';
 import { estimateOps, formatDuration } from '../core/estimate.js';
 import { assetGray, cachedGray, burnToRGBA, processImage } from '../core/image.js';
 import { traceMask, maskFromGray } from '../core/trace.js';
-import { openFiles } from '../platform.js';
+import { openFiles, canAskLocalFonts, allowLocalFonts } from '../platform.js';
 
 export class Dialogs {
   constructor(app) { this.app = app; }
@@ -308,18 +308,27 @@ export class Dialogs {
       { type: 'note', label: o => isSingleLine(o.font) ? 'Single-line fonts engrave as one stroke per line — fastest for Line mode.' : 'Outline font: use Fill mode to engrave solid letters, or Line mode to cut them out.' },
     ];
     const f = form(schema, T, { prefs: app.prefs, onChange: () => f.refresh() });
+    let formEl = f;
+    const rebuild = () => { const nf = form(schema, T, { prefs: app.prefs, onChange: () => nf.refresh() }); formEl.replaceWith(nf); formEl = nf; };
     const loadFont = h('button', { class: 'btn', type: 'button' }, 'Load font file…');
     loadFont.onclick = async () => {
       const [file] = await openFiles({ title: 'Load font', filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff'] }] });
       if (!file) return;
       try { T.font = registerFontBuffer(file.bytes().buffer); toast(`Loaded font ${T.font}`, 'ok'); }
       catch (e) { toast('Could not read font: ' + e.message, 'err'); return; }
-      const nf = form(schema, T, { prefs: app.prefs, onChange: () => nf.refresh() });
-      f.replaceWith(nf);
+      rebuild();
+    };
+    const localFonts = canAskLocalFonts && !fontFamilies().ttf.length ? h('button', { class: 'btn', type: 'button' }, "Use this computer's fonts…") : null;
+    if (localFonts) localFonts.onclick = async () => {
+      try {
+        const n = await allowLocalFonts();
+        if (!n) { toast('The browser did not share any fonts. Allow fonts for this site in the address bar, or load a font file.', 'warn', 7000); return; }
+        toast(`${n} font families available`, 'ok'); localFonts.remove(); rebuild();
+      } catch (e) { toast('Fonts were not shared: ' + e.message, 'warn', 6000); }
     };
     modal({
       title: shape ? 'Edit text' : 'Add text', width: 460,
-      body: h('div', {}, ta, f, h('div', { class: 'row' }, loadFont)),
+      body: h('div', {}, ta, f, h('div', { class: 'row' }, loadFont, localFonts)),
       buttons: [{ label: 'Cancel' }, {
         label: 'OK', primary: true, onClick: () => {
           T.text = ta.value;

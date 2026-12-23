@@ -54,7 +54,20 @@ export async function saveFile({ title = 'Save', defaultName = 'untitled', filte
 
 export function setDirty(d) { if (isElectron) bf.setDirty(d); }
 export function setTitle(t) { document.title = t; if (isElectron) bf.setTitle(t); }
-export function powerBlock(on) { if (isElectron) bf.powerBlock(on); }
+// Keep the computer awake while a job runs. In a browser this is the Screen Wake Lock, which the
+// browser drops whenever the tab is hidden, so it is asked for again when the tab comes back.
+let wakeWanted = false, wakeLock = null;
+async function takeWakeLock() {
+  if (!wakeWanted || wakeLock || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch { /* not allowed right now */ }
+}
+if (!isElectron && typeof document !== 'undefined') document.addEventListener('visibilitychange', takeWakeLock);
+export function powerBlock(on) {
+  if (isElectron) { bf.powerBlock(on); return; }
+  wakeWanted = !!on;
+  if (on) takeWakeLock(); else if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+export const hasSerial = isElectron || (typeof navigator !== 'undefined' && 'serial' in navigator);
 
 // ---------- fonts
 export async function loadSystemFonts() {
@@ -64,12 +77,15 @@ export async function loadSystemFonts() {
       const list = await bf.listFonts();
       for (const f of list) { registerFace(f.family, f.style, async () => b64ToBytes(await bf.readFont(f.path)).buffer); count++; }
     } else {
-      // dev server endpoint (tools/serve.mjs)
-      const r = await fetch('/__fonts').catch(() => null);
+      // dev server endpoint (tools/serve.mjs); a hosted copy only lists fonts the user already allowed
+      const dev = !document.querySelector('meta[name="beaver-version"]'); // the built web version carries its version
+      const r = dev ? await fetch('/__fonts').catch(() => null) : null;
+      const granted = !dev && window.queryLocalFonts && navigator.permissions
+        ? (await navigator.permissions.query({ name: 'local-fonts' }).catch(() => ({ state: 'denied' }))).state === 'granted' : false;
       if (r && r.ok) {
         const list = await r.json();
         for (const f of list) { registerFace(f.family, f.style, async () => (await fetch('/__font?path=' + encodeURIComponent(f.path))).arrayBuffer()); count++; }
-      } else if (window.queryLocalFonts) {
+      } else if (granted) {
         const fonts = await window.queryLocalFonts().catch(() => []);
         for (const f of fonts) { registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer()); count++; }
       }
@@ -77,6 +93,15 @@ export async function loadSystemFonts() {
   } catch (e) { console.warn('Font enumeration failed', e); }
   registerFacesDone();
   return count;
+}
+
+/** Browser only: ask once for the fonts installed on this computer (needs a click; Chrome and Edge). */
+export const canAskLocalFonts = !isElectron && typeof window !== 'undefined' && !!window.queryLocalFonts;
+export async function allowLocalFonts() {
+  const fonts = await window.queryLocalFonts();
+  for (const f of fonts) registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer());
+  registerFacesDone();
+  return new Set(fonts.map(f => f.family)).size;
 }
 
 // ---------- serial port selection (Electron routes the chooser through the app)
@@ -95,9 +120,18 @@ if (isElectron) {
     bf.chooseSerialPort(id || '');
   });
 }
-export async function requestSerialPort() {
-  if (!('serial' in navigator)) throw new Error('This browser does not support Web Serial. Use the Beaver desktop app, Chrome or Edge.');
+/** choose: always show the port list. Otherwise a browser reuses the one port it was already allowed to use. */
+export async function requestSerialPort(choose = false) {
+  if (!('serial' in navigator)) throw new Error('This browser cannot connect to the machine. Open Beaver in Chrome or Microsoft Edge on a computer, or use the Beaver desktop app.');
+  if (!isElectron && !choose) {
+    const known = await navigator.serial.getPorts().catch(() => []);
+    if (known.length === 1) return known[0];
+  }
   return navigator.serial.requestPort();
 }
 
-export async function appInfo() { return isElectron ? bf.appInfo() : { version: 'web', platform: navigator.platform, electron: null }; }
+export async function appInfo() {
+  if (isElectron) return bf.appInfo();
+  const v = document.querySelector('meta[name="beaver-version"]')?.content;
+  return { version: v ? `${v} (web)` : 'web', platform: navigator.platform, electron: null };
+}
