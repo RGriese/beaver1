@@ -74,3 +74,14 @@ export function clipLines(lines, regions, keepInside = true) {
   c.Execute(keepInside ? C.ClipType.ctIntersection : C.ClipType.ctDifference, tree, C.PolyFillType.pftEvenOdd, C.PolyFillType.pftEvenOdd);
   return fromC(C.Clipper.OpenPathsFromPolyTree(tree), false);
 }
+
+/** Clip open polylines by closed polygons: 'difference' keeps the parts outside them, 'intersection' the parts inside. */
+export function clipOpen(lines, clip, op = 'difference') {
+  const C = CL();
+  const c = new C.Clipper();
+  c.AddPaths(toC(lines), C.PolyType.ptSubject, false);
+  if (clip.length) c.AddPaths(toC(clip.filter(p => p.closed)), C.PolyType.ptClip, true);
+  const tree = new C.PolyTree();
+  c.Execute(op === 'intersection' ? C.ClipType.ctIntersection : C.ClipType.ctDifference, tree, C.PolyFillType.pftNonZero, C.PolyFillType.pftNonZero);
+  return fromC(C.Clipper.OpenPathsFromPolyTree(tree), false);
+}

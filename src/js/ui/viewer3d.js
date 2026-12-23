@@ -68,7 +68,8 @@ export class Viewer3D {
     this.buildLines(tp);
     this.stock = job.stock || autoStock(tp, job.tool);
     this.carveDepth = Math.max(0.3, Math.min(this.stock.top - this.stock.bottom, this.stock.top - Math.min(0, tp.cutBounds.minZ)));
-    this.sim = new StockSim(this.stock, job.tool, { maxCells: 300000 });
+    // up to 2.5 million cells: 300 dpi (0.085 mm) on a piece up to about 150 x 140 mm
+    this.sim = new StockSim(this.stock, job.tool, { maxCells: 2.5e6 });
     this.buildStock();
     this.buildTool(job.tool);
     this.setIndex(tp.n, { full: true });
@@ -79,6 +80,7 @@ export class Viewer3D {
     for (const o of [...this.root.children]) { this.root.remove(o); o.traverse?.(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => m.dispose()); }); }
     this.lines = this.linesDone = this.rapids = this.stockMesh = this.stockBox = null;
     this.tool.clear(); this.tool.visible = false;
+    clearTimeout(this.simT); clearTimeout(this.meshT);
     this.job = null; this.sim = null;
   }
 
@@ -117,10 +119,29 @@ export class Viewer3D {
 
   buildStock() {
     const S = this.sim, b = this.stock;
-    const g = new THREE.PlaneGeometry(b.x1 - b.x0, b.y1 - b.y0, S.cols - 1, S.rows - 1);
-    g.translate((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, 0);
-    // PlaneGeometry rows go top → bottom; remember the mapping from sim cells to vertices
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(S.cols * S.rows * 3), 3));
+    // a grid of vertices built straight into typed arrays (quick even for millions of cells). Mesh rows go
+    // top → bottom: mesh row r is sim row rows-1-r. It starts as uncut material at the top of the stock.
+    const { cols, rows } = S, W = b.x1 - b.x0, H = b.y1 - b.y0;
+    const pos = new Float32Array(cols * rows * 3), col = new Float32Array(cols * rows * 3);
+    for (let r = 0; r < rows; r++) {
+      const y = b.y1 - r * H / (rows - 1);
+      for (let i = 0; i < cols; i++) {
+        const o = (r * cols + i) * 3;
+        pos[o] = b.x0 + i * W / (cols - 1); pos[o + 1] = y; pos[o + 2] = b.top;
+        col[o] = 0.86; col[o + 1] = 0.69; col[o + 2] = 0.47;
+      }
+    }
+    const idx = new Uint32Array((cols - 1) * (rows - 1) * 6);
+    for (let r = 0, k = 0; r < rows - 1; r++) for (let i = 0; i < cols - 1; i++) {
+      const p = r * cols + i, q = p + cols;
+      idx[k++] = p; idx[k++] = q; idx[k++] = p + 1; idx[k++] = q; idx[k++] = q + 1; idx[k++] = p + 1;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.computeBoundingSphere();
+    S.full = false;
     // flat shading: the GPU works out the facet normals, so carving updates never recompute normals
     this.stockMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide, flatShading: true }));
     const T = b.top, B = b.bottom, wood = new THREE.MeshStandardMaterial({ color: 0xc9a26b, roughness: 0.95, transparent: true });
@@ -130,7 +151,6 @@ export class Viewer3D {
     box.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (T + B) / 2 - 0.01);
     this.stockBox = box;
     this.root.add(this.stockMesh, box, this.makeBed(this.job.bed, B - 0.05));
-    this.updateStockMesh();
   }
   /** The machine's work area (e.g. 400 x 400 mm) as a grid on the bed, X0 Y0 at its front-left corner. */
   makeBed(bed, z) {
@@ -211,17 +231,28 @@ export class Viewer3D {
     this.linesDone.geometry.setDrawRange(0, fd * 2);
     this.rapids.geometry.setDrawRange(0, (full || i >= tp.n ? this.rapidIdx.length : rd) * 2);
     this.lines.visible = this.opts.lines && i < tp.n;
-    if (this.sim) {
-      this.sim.run(tp, i);
-      const now = performance.now();
-      const gap = this.liveTool ? 1000 : 120; // during a real job keep the main thread free for streaming
-      clearTimeout(this.meshT);
-      if (full || i >= tp.n || now - (this.lastMesh || 0) > gap) { this.lastMesh = now; this.updateStockMesh(); }
-      else this.meshT = setTimeout(() => { this.lastMesh = performance.now(); this.updateStockMesh(); }, gap);
-    }
+    if (this.sim) { this.simTarget = i; this.simFull = full; this.pumpSim(); }
     const k = Math.min(tp.n - 1, i - 1 + (i < tp.n ? 1 : 0));
     if (i < tp.n) this.setToolPos(tp.x[k], tp.y[k], tp.z[k]); else { this.tool.visible = this.liveTool || false; this.render(); }
   }
+  /** Carve the preview material up to simTarget a slice at a time, so the window stays responsive. */
+  pumpSim() {
+    clearTimeout(this.simT);
+    const S = this.sim, tp = this.job?.tp; if (!S || !tp) return;
+    const target = Math.min(this.simTarget, tp.n);
+    S.run(tp, target, this.liveTool ? 8 : 40);   // during a real job keep the main thread free for streaming
+    const now = performance.now(), gap = this.liveTool ? 1000 : 120;
+    clearTimeout(this.meshT);
+    if (S.done < target) {
+      this.simT = setTimeout(() => this.pumpSim(), 0);
+      if (now - (this.lastMesh || 0) > gap) { this.lastMesh = now; this.updateStockMesh(); }
+      return;
+    }
+    if (this.simFull || target >= tp.n || now - (this.lastMesh || 0) > gap) { this.lastMesh = now; this.updateStockMesh(); }
+    else this.meshT = setTimeout(() => { this.lastMesh = performance.now(); this.updateStockMesh(); }, gap);
+  }
+  /** True while the preview material is still being carved. */
+  get simBusy() { return !!(this.sim && this.job?.tp && this.sim.done < Math.min(this.simTarget, this.job.tp.n)); }
   setOptions(o) { Object.assign(this.opts, o); this.applyVisibility(); }
   applyVisibility() {
     if (this.lines) {

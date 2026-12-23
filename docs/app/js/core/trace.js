@@ -60,6 +60,7 @@ export function traceMask(mask, cols, rows, opts = {}) {
       if (c.length < 3 || Math.abs(signedArea(c)) < minArea) continue;
       let s = closedSimplify(c, tol);
       for (let i = 0; i < smooth; i++) s = chaikin(s);
+      if (smooth) s = closedSimplify(s, tol / 3);   // smoothing doubles the points: drop only those on straight stretches
       if (s.length >= 3) loops.push({ pts: s, closed: true });
     }
   }

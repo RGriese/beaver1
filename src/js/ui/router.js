@@ -22,7 +22,8 @@ const RUN_FILTERS = [{ name: 'G-code', extensions: ['nc', 'gcode', 'gc', 'ngc', 
 
 const OP_INFO = {
   photo: { title: 'Photo engraving', text: 'Sharp V-bit lines that get wider where the picture is darker. The best choice for photos and portraits.', bit: 'v30', depth: 0.6 },
-  relief: { title: '3D carving', text: 'Dark areas are carved deeper — great for photos, logos with shading and lithophane-style reliefs.', bit: 'ball-3175', depth: 3 },
+  vcarve: { title: 'V-carve', text: 'The sharpest lines, letters, cartoons and logos: the V-bit runs along the middle of each line and goes deeper where it is wider.', bit: 'v60', depth: 3 },
+  relief: { title: '3D carving', text: 'Dark areas are carved deeper — great for photos, logos with shading and lithophane-style reliefs.', bit: 'ball-1588', depth: 3 },
   pocket: { title: 'Carve out', text: 'Clears the dark areas to a flat depth, like a sign or an inlay pocket.', bit: 'flat-3175', depth: 2 },
   layers: { title: 'Colour layers', text: 'Each colour of the picture is a layer, and you choose how deep each one is cut.', bit: 'flat-3175', depth: 3 },
   outline: { title: 'Engrave lines', text: 'Follows the outlines of the dark areas, like drawing with the bit.', bit: 'v60', depth: 1 },
@@ -35,6 +36,13 @@ export class RouterWorkspace {
     this.app = app;
     this.el = el;
     this.O = mergeDefaults(cam.defaultCam(), loadJSON('routerCam', {}));
+    // settings saved by older versions: their coarser defaults become the 300 dpi ones (once)
+    if (!(this.O.detailVersion >= 2)) {
+      if (+this.O.smooth === 1) this.O.smooth = 0;
+      if (+this.O.minArea === 1) this.O.minArea = 0.1;
+      if (!(+this.O.resolution <= cam.DOT)) this.O.resolution = 0.08;
+      this.O.detailVersion = 2;
+    }
     // the 60° V-bit preset is now the 1.7 mm engraving bit: update settings saved with the old 6 mm size
     if (this.O.bit === 'v60' && this.O.tool?.type === 'vbit' && +this.O.tool.dia === 6) this.applyBit('v60');
     this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
@@ -133,12 +141,13 @@ export class RouterWorkspace {
       { key: 'placeY', label: 'From front edge', type: 'len' },
       { type: 'button', label: 'Centre on material', onClick: () => { this.centre(); } },
       { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' && o.op !== 'layers' },
-      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => o.op !== 'photo' && o.op !== 'layers' },
-      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && o.op !== 'photo' && o.op !== 'layers' },
+      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => !['photo', 'layers', 'vcarve'].includes(o.op) },
+      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && !['photo', 'layers', 'vcarve'].includes(o.op) },
+      { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve', help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
       { key: 'darkIsDeep', label: 'Dark areas are deepest', type: 'check', show: o => o.op === 'relief' },
-      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && o.op !== 'vcarve' },
       { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
@@ -147,6 +156,7 @@ export class RouterWorkspace {
       { key: 'brightness', label: 'Brightness', type: 'range', min: -100, max: 100, show: o => o.op !== 'layers' },
       { key: 'contrast', label: 'Contrast', type: 'range', min: -100, max: 100, show: o => o.op !== 'layers' },
       { key: 'gamma', label: 'Gamma', type: 'range', min: 0.2, max: 3, step: 0.05, show: o => o.op !== 'layers' },
+      { key: 'sharpen', label: 'Sharpen (more detail)', type: 'range', min: 0, max: 100, show: o => o.op !== 'layers', help: 'Gives fine edges more contrast, so small details stand out in the carving.' },
       { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4, show: o => o.op !== 'layers' },
       { key: 'invert', label: 'Invert (swap light and dark)', type: 'check', show: o => o.op !== 'layers' },
       { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => !['relief', 'photo', 'layers'].includes(o.op) },
@@ -159,7 +169,7 @@ export class RouterWorkspace {
       { key: 'scan', label: '3D carving direction', type: 'select', options: { x: 'Along X', y: 'Along Y', xy: 'X then Y (smoothest)' }, show: o => o.op === 'relief' },
       { key: 'roughStepover', label: 'Roughing overlap (%)', type: 'number', min: 5, max: 90, show: o => o.op === 'relief' },
       { key: 'leave', label: 'Leave for finishing pass', type: 'len', min: 0, show: o => o.op === 'relief' },
-      { key: 'resolution', label: 'Sample spacing along the lines', type: 'len', min: 0.05, show: o => o.op === 'relief' || o.op === 'photo' },
+      { key: 'resolution', label: 'Sample spacing along the lines', type: 'len', min: 0.02, step: 0.01, show: o => o.op === 'relief' || o.op === 'photo', help: 'At most 0.085 mm (300 dpi).' },
       { key: 'direction', label: 'Cutting direction', type: 'select', options: { conventional: 'Conventional (recommended)', climb: 'Climb' }, show: o => !['relief', 'photo', 'outline'].includes(o.op) },
       { key: 'tabCount', label: 'Tabs per cut', type: 'number', int: true, min: 1, max: 20, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
       { key: 'tabWidth', label: 'Tab width', type: 'len', min: 0.5, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
@@ -288,7 +298,7 @@ export class RouterWorkspace {
   }
 
   // ============================================================ settings changes
-  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); if (this.src) { this.showBusy(true); this.regenerate(); } }
+  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); if (this.src) { this.showBusy(true); this.regenerate(); } }
   applyBit(id) {
     const t = cam.TOOL_PRESETS.find(p => p.id === id);
     const my = (this.O.bitSizes || {})[id] || {};    // the user's own measurements of this bit
@@ -312,7 +322,10 @@ export class RouterWorkspace {
     const O = this.O, info = OP_INFO[op];
     O.op = op;
     const m = cam.MATERIALS[O.material] || {};
-    if (!O.bitManual && info.bit && !m.needs) { O.bit = info.bit; this.applyBit(info.bit); }
+    // 3D carving: the finer the bit, the finer the detail (a V-bit is sharpest for cartoons and logos)
+    const bit = op === 'relief' ? (this.src?.lineArt || O.colors === 'ink' ? 'v60' : 'ball-1588') : info.bit;
+    if (!O.bitManual && bit && !m.needs) { O.bit = bit; this.applyBit(bit); }
+    if (op === 'vcarve' && O.tool?.type !== 'vbit' && !m.needs) { O.bit = 'v60'; this.applyBit('v60'); toast('V-carve uses a V-bit: Beaver switched to the 60° V-bit. Change it under Bit if yours is different.', 'info', 7000); }
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
     if (O.tool?.type === 'vbit' && op !== 'photo') O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
     if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
@@ -328,11 +341,20 @@ export class RouterWorkspace {
     this.renderLayers();
     // cartoons and logos: the fine black lines need a pointed bit
     const lineArt = this.src?.kind === 'image' && this.O.colors === 'ink' && this.O.op !== 'layers';
+    // a wide bit is what limits detail most: say so, and what gives more
+    const dia = +this.O.tool?.dia || 0, wideBit = this.src && dia > 2 && ['relief', 'pocket', 'layers'].includes(this.O.op);
+    if (this.opNote && !lineArt && wideBit) {
+      this.opNote.style.display = '';
+      this.opNote.textContent = `💡 A ${fmtNum(dia, 2)} mm bit cannot carve anything narrower than itself. For finer detail: ${this.O.op === 'relief' ? 'a 1/16" ball nose or the 60° V-bit, or ' : ''}V-carve or Photo engraving with a V-bit.`;
+      return;
+    }
     if (this.opNote) {
       this.opNote.style.display = lineArt ? '' : 'none';
       this.opNote.textContent = lineArt ? (['photo', 'outline'].includes(this.O.op)
-        ? '💡 Good choice for a cartoon or logo: the V-bit follows the fine black lines.'
-        : '💡 For a cartoon or logo, Photo engraving (sharpest) or Engrave lines keep the fine black lines. Carve out and 3D carving need a bit narrower than the lines, so thin lines are lost.') : '';
+        ? '💡 Good for a cartoon or logo. For the sharpest result, try V-carve.'
+        : this.O.op === 'vcarve' ? '💡 The best choice for a cartoon or logo: every black line becomes a crisp V-groove.'
+        : this.O.op === 'relief' && this.O.tool?.type === 'vbit' ? '💡 A V-bit gives 3D carving its sharpest detail. For crisp lines on a flat surface, V-carve is quicker.'
+        : '💡 For a cartoon or logo, V-carve gives the sharpest result. Carve out and 3D carving need a bit narrower than the lines, so thin lines are lost.') : '';
     }
   }
   /** Split the picture into colour layers and give them starting depths. */
@@ -374,6 +396,12 @@ export class RouterWorkspace {
     const O = structuredClone(this.O);
     if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
     if (O.op === 'photo') { O.depth = cam.photoMaxDepth(O); O.safePassDepth = O.passDepth; O.passDepth = O.depth; O.passCount = 1; return O; }
+    if (O.op === 'vcarve') {
+      // no deeper than the V-bit's point; each line is cut in passes no deeper than the safe depth
+      O.depth = Math.min(Math.abs(+O.depth || 0), cam.vbitConeDepth(O.tool)); O.safePassDepth = O.passDepth;
+      O.passCount = Math.max(1, Math.ceil(O.depth / (+O.passDepth || 1) - 1e-9));
+      return O;
+    }
     if (O.op === 'layers') {
       // every colour to its own depth, each band in equal passes no deeper than the safe depth
       const colors = this.src?.layers?.colors || [], d = colors.map((c, i) => Math.abs(+O.layerDepths[i] || 0));
@@ -397,7 +425,10 @@ export class RouterWorkspace {
     const lv = Array.from({ length: n }, (_, i) => fmtNum(Math.min(E.passDepth * (i + 1), Math.abs(+E.depth || 0) || Infinity), 2));
     const steps = (n > 6 ? [...lv.slice(0, 2), '…', ...lv.slice(-2)] : lv).join(' → ') + ' mm';
     this.passNote.className = 'rt-passes' + (E.passDepth > S.passDepth * 1.25 ? ' warn' : '');
-    this.passNote.textContent = O.op === 'layers'
+    this.passNote.textContent = O.op === 'vcarve'
+      ? (O.tool.type !== 'vbit' ? 'V-carve needs a V-bit: choose one under Bit.'
+        : `The bit follows the middle of each line, up to ${fmtNum(E.depth, 2)} mm deep where a shape is ${fmtNum(2 * (E.depth * Math.tan((+O.tool.angle || 60) * Math.PI / 360) + (+O.tool.tip || 0) / 2), 2)} mm wide or wider; narrower lines become V-grooves exactly as wide as the line. Wider shapes get a flat floor. Deep parts are cut in ${E.passCount} passes of up to ${fmtNum(S.passDepth, 2)} mm.`)
+      : O.op === 'layers'
       ? ((E.layerList || []).some(l => l.depth > 0)
         ? `${E.layerList.filter(l => l.depth > 0).length} colour layers, shallowest first: ${E.layerList.filter(l => l.depth > 0).sort((a, b) => a.depth - b.depth).map(l => `${l.name} ${fmtNum(l.depth, 2)} mm`).join(' → ')}. ${E.passCount} passes in all, none deeper than ${fmtNum(S.passDepth, 2)} mm. Colours set to 0 are not cut.`
         : 'Give each colour you want carved a depth below.')
@@ -482,7 +513,15 @@ export class RouterWorkspace {
   showSrcInfo() {
     const src = this.src; if (!src) { this.srcInfo.textContent = ''; return; }
     const turn = src.turns ? ` · turned ${src.turns * 90}°` : '';
-    this.srcInfo.textContent = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)`}${turn}`;
+    let info = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)`}${turn}`;
+    // how much detail the picture itself has at this size (Beaver always works to at least 300 dpi)
+    const dpi = src.kind === 'image' ? Math.round(src.pw / (+this.O.width / 25.4)) : 0;
+    if (dpi) {
+      info += ` · ${dpi} dpi at this size`;
+      if (dpi < cam.DETAIL_DPI) info += `. Beaver carves at 300 dpi or finer, but this picture has fewer pixels than that, so its edges are smoothed. For full detail at this size, use a picture of at least ${Math.ceil(this.O.width / 25.4 * cam.DETAIL_DPI)} × ${Math.ceil(this.O.height / 25.4 * cam.DETAIL_DPI)} px.`;
+    }
+    this.srcInfo.textContent = info;
+    this.srcInfo.classList.toggle('warn', dpi > 0 && dpi < cam.DETAIL_DPI);
   }
   centre() { const O = this.O; O.placeX = +((O.stockW - O.width) / 2).toFixed(2); O.placeY = +((O.stockH - O.height) / 2).toFixed(2); this.changed(); }
   clampPlacement() {
@@ -1108,15 +1147,15 @@ function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url
 async function pictureSource(name, dataURL) {
   const im = await loadImageElement(dataURL);
   let w = im.naturalWidth, hgt = im.naturalHeight;
-  const k = Math.min(1, 2400 / Math.max(w, hgt));
+  const k = Math.min(1, 3600 / Math.max(w, hgt));   // enough for 300 dpi on designs up to about 300 mm
   w = Math.max(1, Math.round(w * k)); hgt = Math.max(1, Math.round(hgt * k));
   const c = document.createElement('canvas'); c.width = w; c.height = hgt;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.fillStyle = '#fff'; g.fillRect(0, 0, w, hgt); g.drawImage(im, 0, 0, w, hgt);
   const rgba = g.getImageData(0, 0, w, hgt).data;
   const gray = toGray(rgba, w, hgt), grayInk = toInk(rgba, w, hgt), lineArt = looksLikeLineArt(rgba);
-  // colour layers: up to 1000 px, see-through parts kept
-  const kl = Math.min(1, 1000 / Math.max(w, hgt)), lw = Math.max(1, Math.round(w * kl)), lh = Math.max(1, Math.round(hgt * kl));
+  // colour layers: up to 3000 px, see-through parts kept
+  const kl = Math.min(1, 3000 / Math.max(w, hgt)), lw = Math.max(1, Math.round(w * kl)), lh = Math.max(1, Math.round(hgt * kl));
   const cl = document.createElement('canvas'); cl.width = lw; cl.height = lh;
   const gl = cl.getContext('2d', { willReadFrequently: true }); gl.drawImage(im, 0, 0, lw, lh);
   const lrgba = gl.getImageData(0, 0, lw, lh).data;

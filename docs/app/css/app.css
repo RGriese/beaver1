@@ -245,7 +245,8 @@ body.mode-router .sb-pos { display: none; }
 .rt-thumb img, .rt-thumb canvas { max-width: 100%; max-height: 170px; display: block; background: #fff; }
 .rt-drop { display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--fg2); padding: 14px; text-align: center; }
 .rt-drop small { color: var(--fg3); }
-.rt-src-info { font-size: 12px; color: var(--fg3); word-break: break-all; }
+.rt-src-info { font-size: 12px; color: var(--fg3); overflow-wrap: anywhere; }
+.rt-src-info.warn { color: var(--warn); }
 .rt-ops { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .rt-op { text-align: left; background: var(--bg2); border: 1px solid var(--line2); border-radius: 7px; padding: 7px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
 .rt-op small { color: var(--fg3); font-size: 11px; line-height: 1.25; }

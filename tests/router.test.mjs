@@ -65,7 +65,7 @@ test('relief: drop-cutter never cuts below the target surface (ball nose and V-b
     const S = await cam.reliefSurface(src, O);
     const prof = cam.toolProfile(tool), R = tool.dia / 2;
     for (let j = 0; j < S.rows; j += 7) for (let i = 0; i < S.cols; i += 7) {
-      const z = S.Zc[j * S.cols + i];
+      const z = S.zc(j * S.cols + i);
       const n = Math.ceil(R / S.dx);
       for (let b = -n; b <= n; b++) for (let a = -n; a <= n; a++) {
         const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= S.cols || jj >= S.rows) continue;
@@ -443,4 +443,55 @@ test('colour layers: each colour is cut to its own depth, shallowest first; the 
   // the header lists the layers
   const g = cam.routerGcode(r.chains, { ...O, depth: 3, layerList: L.colors.map((c, i) => ({ name: c.name, depth: depths[i] })) }, device, { name: 'layers' });
   assert.match(g.text, /\(Layer Red: 2 mm deep\)/); assert.match(g.text, /\(Layer Background - see-through: not cut\)/);
+});
+
+test('V-carve: lines become V-grooves exactly as wide as the line, wide areas get a flat floor, nothing outside is cut', async () => {
+  const tool = { type: 'vbit', dia: 1.7, angle: 60, tip: 0, flutes: 2 };
+  const rect = (x0, y0, x1, y1) => ({ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const shapes = [rect(5, 5, 35, 6), rect(5, 10, 35, 10.4), rect(10, 14, 16, 20)];   // 1 mm line, 0.4 mm hairline, 6 mm square
+  const O = job({ op: 'vcarve', depth: 1.47, passDepth: 1.47, tool, width: 40, height: 25, placeX: 0, placeY: 0, stockW: 40, stockH: 25 });
+  const r = await cam.buildRouterJob({ polys: shapes }, O, device, { name: 'vc' });
+  const tp = checkProgram(r.gcode, O);
+  assert.ok(r.warnings.some(w => /wider than this V-bit reaches/.test(w)), 'the 6 mm square is wider than the bit reaches');
+  assert.ok(tp.cutBounds.minZ >= -1.47 - 1e-6, 'never deeper than the V-bit cone');
+  const sim = new StockSim({ x0: 0, y0: 0, x1: 40, y1: 25, top: 0, bottom: -5 }, tool, { maxCells: 1.6e6 });
+  sim.run(tp, tp.n);
+  const t30 = Math.tan(Math.PI / 6);
+  assert.ok(Math.abs(sim.heightAt(20, 5.5) + 0.5 / t30) < 0.06, `1 mm line: ${sim.heightAt(20, 5.5)} deep in the middle`);
+  assert.ok(Math.abs(sim.heightAt(20, 10.2) + 0.2 / t30) < 0.06, `hairline: ${sim.heightAt(20, 10.2)}`);
+  assert.ok(Math.abs(sim.heightAt(13, 17) + 1.47) < 0.12, `square floor: ${sim.heightAt(13, 17)}`);
+  const near = (x, y, m) => shapes.some(s => x > s.pts[0][0] - m && x < s.pts[2][0] + m && y > s.pts[0][1] - m && y < s.pts[2][1] + m);
+  let inside = 0, cutInside = 0;
+  for (let j = 0; j < sim.rows; j++) for (let i = 0; i < sim.cols; i++) {
+    const x = i * sim.dx, y = j * sim.dy, h = sim.h[j * sim.cols + i];
+    if (!near(x, y, 0.06)) assert.ok(h > -0.03, `cut outside the shapes at ${x.toFixed(2)},${y.toFixed(2)}: ${h}`);
+    if (near(x, y, -0.08)) { inside++; if (h < -0.02) cutInside++; }
+  }
+  assert.ok(cutInside / inside > 0.99, `the grooves fill the lines: ${cutInside} of ${inside}`);
+  // only V-bits can V-carve
+  const flat = cam.vcarveToolpath(shapes, { ...O, tool: { type: 'flat', dia: 3.175 } });
+  assert.equal(flat.chains.length, 0); assert.match(flat.warnings[0], /needs a V-bit/);
+  assert.ok(cam.checkCutting({ ...O, tool: { type: 'flat', dia: 3.175, flutes: 2 } }, device).some(c => c.level === 'danger' && /needs a V-bit/.test(c.msg)));
+});
+
+test('300 dpi: pictures are traced and carved at 0.085 mm or finer, and Sharpen brings out edges', async () => {
+  assert.ok(Math.abs(cam.DOT - 25.4 / 300) < 1e-12);
+  // a 40 px disc picture 40 mm wide (25 dpi): the outline is traced smoothly, not as 1 mm pixel steps
+  const w = 40, gray = new Float32Array(w * w).fill(1);
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 20, y + 0.5 - 20) < 15) gray[y * w + x] = 0;
+  const O = { ...cam.defaultCam(), op: 'pocket', width: 40, height: 40, smooth: 0 };
+  const polys = cam.traceSource({ gray, w, h: w }, O);
+  assert.equal(polys.length, 1);
+  const rs = polys[0].pts.map(([x, y]) => Math.hypot(x - 20, y - 20));
+  assert.ok(Math.max(...rs.map(r => Math.abs(r - 15))) < 0.5, 'within half a picture pixel of the circle');
+  assert.ok(polys[0].pts.length > 100, 'a fine outline, not a few pixel corners');
+  // 3D carving and photo engraving sample at 300 dpi even if a coarser resolution is asked for
+  const S = await cam.reliefSurface({ gray, w, h: w }, { ...O, op: 'relief', depth: 2, resolution: 0.25, tool: { type: 'ball', dia: 1.588 } });
+  assert.ok(S.dx <= cam.DOT + 1e-9 && S.dy <= cam.DOT + 1e-9, `relief grid ${S.dx}`);
+  // Sharpen: the dark side of an edge gets darker and the light side lighter
+  const edge = new Float32Array(100 * 10); for (let y = 0; y < 10; y++) for (let x = 0; x < 100; x++) edge[y * 100 + x] = x < 50 ? 0.3 : 0.7;
+  const plain = cam.prepareGray({ gray: edge, w: 100, h: 10 }, 100, 10, { width: 10 });
+  const sharp = cam.prepareGray({ gray: edge, w: 100, h: 10 }, 100, 10, { width: 10, sharpen: 60 });
+  assert.ok(sharp[5 * 100 + 48] < plain[5 * 100 + 48] - 0.05 && sharp[5 * 100 + 51] > plain[5 * 100 + 51] + 0.05, 'edge contrast up');
+  assert.ok(Math.abs(sharp[5 * 100 + 10] - plain[5 * 100 + 10]) < 1e-6, 'flat areas unchanged');
 });
