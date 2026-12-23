@@ -86,6 +86,21 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro AssocGCode EXT
+  WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "Beaver.GCode" ""
+  ReadRegStr $1 HKCU "Software\Classes\.${EXT}" ""
+  ${If} $1 == ""
+    WriteRegStr HKCU "Software\Classes\.${EXT}" "" "Beaver.GCode"
+  ${EndIf}
+!macroend
+!macro UnassocGCode EXT
+  DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "Beaver.GCode"
+  ReadRegStr $1 HKCU "Software\Classes\.${EXT}" ""
+  ${If} $1 == "Beaver.GCode"
+    DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
+  ${EndIf}
+!macroend
+
 Section "Beaver (required)" SecMain
   SectionIn RO
   Call EnsureOwnFolder ; also for silent installs with /D=
@@ -112,6 +127,15 @@ Section "Beaver (required)" SecMain
   WriteRegStr HKCU "Software\Classes\Beaver.Project" "" "Beaver Project"
   WriteRegStr HKCU "Software\Classes\Beaver.Project\DefaultIcon" "" "$INSTDIR\${EXENAME},0"
   WriteRegStr HKCU "Software\Classes\Beaver.Project\shell\open\command" "" '"$INSTDIR\${EXENAME}" "%1"'
+
+  ; CNC G-code (.nc, .tap, .ngc) opens in Beaver's router workspace, and Beaver is listed under "Open with"
+  WriteRegStr HKCU "Software\Classes\Beaver.GCode" "" "CNC G-code"
+  WriteRegStr HKCU "Software\Classes\Beaver.GCode\DefaultIcon" "" "$INSTDIR\${EXENAME},0"
+  WriteRegStr HKCU "Software\Classes\Beaver.GCode\shell\open\command" "" '"$INSTDIR\${EXENAME}" "%1"'
+  !insertmacro AssocGCode "nc"
+  !insertmacro AssocGCode "tap"
+  !insertmacro AssocGCode "ngc"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ; Settings > Apps (Add or remove programs)
   WriteRegStr HKCU "${APPKEY}" "InstallDir" "$INSTDIR"
@@ -165,6 +189,11 @@ Section "Uninstall"
     DeleteRegKey HKCU "Software\Classes\.bfp"
   ${EndIf}
   DeleteRegKey HKCU "Software\Classes\Beaver.Project"
+  !insertmacro UnassocGCode "nc"
+  !insertmacro UnassocGCode "tap"
+  !insertmacro UnassocGCode "ngc"
+  DeleteRegKey HKCU "Software\Classes\Beaver.GCode"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKCU "${APPKEY}"
 

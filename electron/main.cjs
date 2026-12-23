@@ -21,7 +21,7 @@ let psbId = null;
 let pendingOpenPath = null;
 
 function fileFromArgv(argv) {
-  const f = argv.slice(1).find(a => /\.(bfp|svg|dxf|png|jpe?g|bmp|gif|webp|nc|gcode)$/i.test(a) && fs.existsSync(a));
+  const f = argv.slice(1).find(a => /\.(bfp|svg|dxf|png|jpe?g|bmp|gif|webp|nc|tap|ngc|gcode)$/i.test(a) && fs.existsSync(a));
   return f || null;
 }
 

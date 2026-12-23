@@ -534,7 +534,10 @@ export class Controller extends EventTarget {
     const d = this.getDevice();
     const S = Math.round(Math.min(1, Math.max(0, rpm) / (+d.spindleMaxRpm || 12000)) * (+d.sMax || 1000));
     if (d.spindle === 'hand') return;
-    this.sendLine(on ? (d.spindle === 'onoff' ? 'M3' : `M3 S${S}`) : 'M5');
+    if (!on) this.sendLine('M5');
+    else if (d.spindle === 'onoff') this.sendLine('M3');
+    else if (d.spindle === 'sfirst') { this.sendLine(`S${S}`); this.sendLine('M3'); }
+    else this.sendLine(`M3 S${S}`);
   }
   override(key) { if (this.transport && this.fw.jog && OVERRIDES[key]) this.realtime(OVERRIDES[key]); }
   /** Trace the job's outline at a safe height with the spindle off. box in work coordinates. */

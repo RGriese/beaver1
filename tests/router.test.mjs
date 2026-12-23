@@ -354,6 +354,8 @@ test('spindle modes: M3 S…, plain M3, or switched by hand; opened files are ad
   const sp = mode => code(mode).filter(l => /^(M[345]|G4)\b/.test(l));
   assert.match(sp('speed')[0], /^M3 S\d+$/); assert.equal(sp('speed').at(-1), 'M5');
   assert.deepEqual(sp('onoff').filter(l => l.startsWith('M')), ['M3', 'M5']);
+  assert.deepEqual(code('sfirst').filter(l => /^(S\d|M[35]\b)/.test(l)).map(l => l.replace(/^S\d+$/, 'Sn')), ['Sn', 'M3', 'M5'], 'speed first, then M3');
+  assert.equal(cam.adaptSpindle('G21\nM3 S675\nG1 X1\nM5\n', 'sfirst'), 'G21\nS675\nM3\nG1 X1\nM5\n');
   assert.deepEqual(sp('hand'), [], 'no spindle commands and no spin-up wait');
   assert.equal(code('speed').length - code('hand').length, 3, 'only M3, G4 and M5 differ');
   assert.equal(cam.spindleMode({}), 'speed', 'old saved settings keep M3 S…');

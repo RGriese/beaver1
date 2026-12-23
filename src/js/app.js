@@ -48,7 +48,11 @@ class App {
     this.doc.addEventListener('dirty', e => { P.setDirty(e.detail); this.updateTitle(); });
     onFontsChanged(() => this.view.invalidate());
     P.setPortChooser(list => this.dialogs.choosePort(list));
-    if (P.isElectron) P.bf.onOpenFile(f => this.mode === 'router' ? this.router.loadFile(P.wrapFile(f)) : this.actions.openFile(P.wrapFile(f)));
+    if (P.isElectron) P.bf.onOpenFile(f => {
+      const file = P.wrapFile(f), gcode = ['nc', 'tap', 'ngc', 'gc'].includes(file.ext);
+      if (gcode && this.mode !== 'router') { if (this.ctl.job) { toast('Finish or stop the running job first.', 'warn'); return; } this.setMode('router'); }
+      return this.mode === 'router' ? this.router.loadFile(file) : this.actions.openFile(file);
+    });
     this.updateTitle();
     P.loadSystemFonts().then(n => n && console.info(`${n} system font faces available`));
     this.offerRecovery();
@@ -258,6 +262,7 @@ class App {
         '-',
         { label: 'Carve', action: () => R.carve(), disabled: !R.job || !!ctl.job },
         { label: 'Step-by-step setup guide…', action: () => R.guide(), disabled: !R.job || !!ctl.job },
+        { label: 'Spindle test…', action: () => R.spindleTest(), disabled: !conn() || !!ctl.job },
         { label: 'Pause / resume', action: () => ctl.job?.paused ? ctl.resumeJob() : ctl.pauseJob(), disabled: !ctl.job },
         { label: 'Stop', action: () => R.stop(), disabled: !conn() },
       ],

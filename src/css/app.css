@@ -348,3 +348,10 @@ body.mode-router .sb-pos { display: none; }
 .probe-test.seen { background: #1f6f3f; color: #fff; }
 .rt-pic-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 2px; }
 .rt-pic-tools .btn { flex: 1 1 auto; justify-content: center; }
+
+.sp-log { margin: 8px 0 8px 18px; padding: 0; line-height: 1.7; }
+.sp-log code { background: var(--bg2, #1b1f27); padding: 1px 5px; border-radius: 4px; }
+.sp-good { color: #3fb950; font-weight: 600; }
+.sp-bad { color: #f0883e; }
+.sp-ask { margin-top: 6px; }
+.sp-results { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; margin: 6px 0; }

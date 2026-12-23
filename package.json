@@ -1,7 +1,7 @@
 {
   "name": "beaver",
   "productName": "Beaver",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Laser and CNC router software for the AtomStack C4 Pro: image to .nc G-code, 3D toolpath preview and machine control",
   "main": "electron/main.cjs",
   "type": "module",
@@ -53,6 +53,16 @@
         "ext": "bfp",
         "name": "Beaver Project",
         "description": "Beaver Project"
+      },
+      {
+        "ext": [
+          "nc",
+          "tap",
+          "ngc"
+        ],
+        "name": "CNC G-code",
+        "description": "CNC router G-code",
+        "role": "Editor"
       }
     ],
     "portable": {

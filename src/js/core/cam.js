@@ -744,18 +744,27 @@ const ascii = s => String(s).replace(/\s*\(/g, ' - ').replace(/\)/g, '').replace
 /** How the controller starts the spindle. Some controllers refuse "M3 S…"; some spindles have their own switch. */
 export const SPINDLE_MODES = {
   speed: 'Beaver starts it at the set speed (M3 S…)',
+  sfirst: 'Beaver sets the speed, then starts it (S…, then M3)',
   onoff: 'Beaver starts it, no speed (M3 only)',
   hand: 'I switch it on and off myself',
 };
+/** The lines that start the spindle in each mode. */
+export function spindleOnLines(mode, S) {
+  return mode === 'hand' ? [] : mode === 'onoff' ? ['M3'] : mode === 'sfirst' ? [`S${S}`, 'M3'] : [`M3 S${S}`];
+}
 export const spindleMode = device => SPINDLE_MODES[device?.spindle] ? device.spindle : 'speed';
 /** True for a line that only switches the spindle (M3/M4/M5, with or without S), or sets S alone. */
 export const isSpindleLine = line => /^(M0?[345](\s*S[\d.]+)?|S[\d.]+(\s*M0?[345])?)$/i.test(String(line).replace(/\s+/g, ' ').trim());
 /** Make G-code from elsewhere (an opened .nc file) suit the spindle mode. */
 export function adaptSpindle(text, mode) {
-  if (mode !== 'onoff' && mode !== 'hand') return text;
+  if (mode !== 'onoff' && mode !== 'hand' && mode !== 'sfirst') return text;
   return String(text).split(/\r?\n/).flatMap(l => {
     const code = l.replace(/\(.*?\)|;.*$/g, '').trim();
     if (!/\bM0?[345]\b/i.test(code)) return [l];
+    if (mode === 'sfirst') {
+      const s = /\bS([\d.]+)/i.exec(code);
+      return s && /\bM0?[34]\b/i.test(code) ? [`S${s[1]}`, code.replace(/\s*\bS[\d.]+/i, '').trim()] : [l];
+    }
     if (mode === 'hand') return isSpindleLine(code) ? [] : [code.replace(/\bM0?[345]\b/ig, '').replace(/\bS[\d.]+/ig, '').trim()].filter(Boolean);
     return [l.replace(/(\bM0?[34]\b[^S(;]*?)\s*S[\d.]+/i, '$1').replace(/\bS[\d.]+\s*(M0?[34]\b)/i, '$1').trim()];
   }).join('\n');
@@ -782,7 +791,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   if (mode === 'hand') L.push(`(Spindle: switch it on by hand before starting, ${Math.round(rpm)} rpm)`);
   L.push('G21', 'G90', 'G17', 'G94');
   L.push(`G0 Z${fmt(safe)}`);
-  if (rpm > 0 && mode !== 'hand') { L.push(mode === 'onoff' ? 'M3' : `M3 S${S}`); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
+  if (rpm > 0 && mode !== 'hand') { L.push(...spindleOnLines(mode, S)); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
   let cx = null, cy = null, cz = safe, lastF = null;
   const g1 = (x, y, z) => {
     const dxy = cx === null ? 0 : Math.hypot(x - cx, y - cy);
