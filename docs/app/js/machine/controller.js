@@ -475,6 +475,19 @@ export class Controller extends EventTarget {
     this.sendLine('G0 X0 Y0');
     if (lowerZ) this.sendLine('G0 Z0');
   }
+  /**
+   * Back to a position in work coordinates (where a carve started): up to the safe height, across, then down to
+   * the height it had, never below the top of the material. Z moves at the gentle lift speed.
+   */
+  returnTo(p, { safeZ = 5, zFeed = 300 } = {}) {
+    if (!this.canAct() || !p) return false;
+    const up = Math.max(safeZ, p.z), down = Math.max(0, p.z);
+    this.sendLine('G90');
+    if (this.wpos.z < up - 0.001) this.sendLine(`G1 Z${r3(up)} F${Math.round(zFeed)}`);
+    this.sendLine(`G0 X${r3(p.x)} Y${r3(p.y)}`);
+    if (down < up - 0.001) this.sendLine(`G1 Z${r3(down)} F${Math.round(zFeed)}`);
+    return true;
+  }
   liftZ(safeZ = 5) { if (this.canAct() && this.wpos.z < safeZ) { this.sendLine('G90'); this.sendLine(`G0 Z${r3(safeZ)}`); } }
   /**
    * Touch-plate probe: lower Z until the bit touches the plate, set Z so the plate top is

@@ -183,7 +183,8 @@ export function defaultCam() {
     bit: 'ball-3175',
     // image preparation
     brightness: 0, contrast: 0, gamma: 1, invert: false, smooth: 0, sharpen: 0,
-    darkIsDeep: true,                   // relief: black = deepest
+    darkIsDeep: true,                   // relief: black = deepest (older setting: reliefStyle replaces it)
+    hires: false,                       // relief: finishing lines 0.085 mm apart (300 dpi)
     lineSpacing: 0.45,                  // photo engraving: distance between the lines (mm)
     finish: 'bare',                     // photo engraving: bare (grooves look dark) | painted (dark paint, grooves show light wood)
     threshold: 0.5, traceSmooth: 1, minArea: 0.1, // vector ops from a picture (specks smaller than minArea mm² are dropped)
@@ -349,6 +350,13 @@ const tick = () => new Promise(r => setTimeout(r, 0));
  * T: target Z per grid point (≤ 0). Zc: lowest Z the tool tip may reach above that grid point
  * without cutting below the target anywhere under the cutter.
  */
+/**
+ * 3D carving styles. normal: the picture is carved in, darkest deepest. emboss: it stands up with its shape and
+ * shading, the light background carved down. raised: it stands up with a flat top, the background cleared flat.
+ */
+export const RELIEF_STYLES = { normal: 'Normal', emboss: 'Emboss', raised: 'Raised' };
+export const reliefStyle = O => RELIEF_STYLES[O.reliefStyle] ? O.reliefStyle : O.darkIsDeep === false ? 'emboss' : 'normal';
+
 export async function reliefSurface(src, O, onProgress) {
   const W = +O.width, H = +O.height, depth = Math.abs(+O.depth || 0);
   let res = Math.min(DOT, Math.max(0.02, +O.resolution || DOT));   // never coarser than 300 dpi
@@ -365,11 +373,12 @@ export async function reliefSurface(src, O, onProgress) {
   const g = src.polys ? rasterizePolys(src.polys, W, H, cols, rows) : prepareGray(src, cols, rows, O);
   if (src.polys) for (let p = 0; p < (O.smooth | 0); p++) boxBlur(g, cols, rows);
   const T = new Float32Array(cols * rows);
+  const style = reliefStyle(O), cut = +O.threshold || 0.5;
   for (let j = 0; j < rows; j++) {
     const srcRow = (rows - 1 - j) * cols; // grid row j counts from the bottom (Y up)
     for (let i = 0; i < cols; i++) {
-      const v = g[srcRow + i];
-      T[j * cols + i] = -depth * (O.darkIsDeep === false ? v : 1 - v);
+      const v = g[srcRow + i];   // 0 = black, 1 = white
+      T[j * cols + i] = style === 'raised' ? (v < cut ? 0 : -depth) : -depth * (style === 'emboss' ? v : 1 - v);
     }
   }
   const cell = Math.min(dx, dy);
@@ -448,6 +457,8 @@ export async function reliefToolpath(src, O, onProgress) {
   const at = (i, j) => S.zc(j * cols + i);
   const P = (i, j, z) => [i * dx, j * dy, z];
   const scans = O.scan === 'xy' ? ['x', 'y'] : [O.scan === 'y' ? 'y' : 'x'];
+  // finishing lines: the overlap setting, or for high resolution every grid line (no more than 0.085 mm apart, 300 dpi)
+  const finishStep = dv => O.hires ? Math.max(1, Math.floor(DOT / dv + 1e-9)) : Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / dv));
   // line geometry helpers for a scan direction: "u" runs along the line, "v" steps between lines
   const geo = s => s === 'x'
     ? { nu: cols, nv: rows, du: dx, dv: dy, pt: (u, v, z) => P(u, v, z), z: (u, v) => at(u, v) }
@@ -458,7 +469,7 @@ export async function reliefToolpath(src, O, onProgress) {
     const need = { x: new Set(), y: new Set() };
     scans.forEach((s, si) => {
       const g = geo(s);
-      for (const v of lineIndices(g.nv, Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / g.dv)))) need[s].add(v);
+      for (const v of lineIndices(g.nv, finishStep(g.dv))) need[s].add(v);
       if (si === 0) for (const v of lineIndices(g.nv, Math.max(1, Math.round((+O.roughStepover || 40) / 100 * dia / g.dv)))) need[s].add(v);
     });
     await S.prepare([...need.x], [...need.y]);
@@ -521,8 +532,7 @@ export async function reliefToolpath(src, O, onProgress) {
   const skim = -0.02;
   for (const s of scans) {
     const g = geo(s);
-    const vstep = Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / g.dv));
-    const lines = lineIndices(g.nv, vstep);
+    const vstep = finishStep(g.dv), lines = lineIndices(g.nv, vstep);
     const gapMin = Math.max(2, Math.ceil(3 / g.du));     // gaps shorter than 3 mm are bridged along the surface
     const runs = [];
     lines.forEach((v, idx) => {
@@ -1099,6 +1109,9 @@ export function adaptSpindle(text, mode) {
 
 /** Z lift and lower speed (mm/min) and the lift between cuts (mm above the material), unless the machine settings say otherwise. */
 export const ZLIFT_FEED = 300, HOP_Z = 2.5;
+/** How high above the material the bit lifts when a carve is finished, before the head moves away (mm). */
+export const END_LIFT = 6;
+export const endLift = (device = {}, safeZ = 5) => Math.max(+safeZ || 0, +device.endLift > 0 ? +device.endLift : END_LIFT);
 
 export function routerGcode(chains, O, device = {}, meta = {}) {
   const [ox, oy] = originOffset(O);
@@ -1170,7 +1183,9 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
     } else g1(x0, y0, p0[2]);
     for (let k = 1; k < ch.pts.length; k++) g1(ch.pts[k][0] + ox, ch.pts[k][1] + oy, ch.pts[k][2]);
   }
-  if (cz < safe - 1e-6) zTo(safe, zLift);
+  // finished: straight up clear of the work (6 mm) before the head moves anywhere
+  const done = endLift(device, safe);
+  if (cz < done - 1e-6) zTo(done, zLift);
   if (rpm > 0 && mode !== 'hand') L.push('M5');
   if (device.returnToOrigin !== false) L.push('G0 X0 Y0');
   L.push('M30');

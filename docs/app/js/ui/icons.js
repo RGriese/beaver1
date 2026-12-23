@@ -66,6 +66,8 @@ export const ICONS = {
   gcode: S('<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M14 4l-4 16"/>'),
   up: S('<path d="M12 19V5M6 11l6-6 6 6"/>'),
   down: S('<path d="M12 5v14M6 13l6 6 6-6"/>'),
+  cube: S('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'),
+  fine: S('<rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 7.5h18M3 12h18M3 16.5h18M7.5 3v18M12 3v18M16.5 3v18" stroke-width="0.9"/>'),
   check: S('<path d="M12 3v9M8 8l4 4 4-4M5 15h14M5 19h14"/>'),
   left: S('<path d="M19 12H5M11 6l-6 6 6 6"/>'),
   right: S('<path d="M5 12h14M13 6l6 6-6 6"/>'),

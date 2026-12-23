@@ -82,9 +82,10 @@ export const DEVICE_PRESETS = {
     baud: 115200, dialect: 'legacy', sMax: 1000, spindleMaxRpm: 12000, spindle: 'speed',
     rapid: 2000, maxSpeed: 2000, zRate: 600, accel: 300, zAccel: 100,
     zLiftFeed: 300, hopZ: 2.5,   // gentle Z: lifts and lowers at 300 mm/min, 2.5 mm above the material between cuts
+    endLift: 6,                  // when a carve is finished, the bit lifts 6 mm above the material before the head moves
     homing: true, homeOnConnect: false, unlockAfterStop: true,
     transfer: 'buffered', rxBuffer: 120, statusInterval: 250,
-    returnToOrigin: true,
+    returnToOrigin: true, returnToStart: true,
     probe: { plate: 15, maxTravel: 25, feed: 60, retract: 5 },
     jog: { step: 10, zStep: 1, feed: 1500, zFeed: 400 },
     header: '', footer: '',

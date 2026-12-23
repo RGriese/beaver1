@@ -252,7 +252,22 @@ body.mode-router .sb-pos { display: none; }
 .rt-op small { color: var(--fg3); font-size: 11px; line-height: 1.25; }
 .rt-op:hover { border-color: var(--accent); }
 .rt-op.on { border-color: var(--accent); background: #1f6feb33; box-shadow: inset 0 0 0 1px var(--accent); }
-.rt-op[data-op=photo], .rt-op[data-op=relief] { grid-column: 1 / -1; }
+.rt-op[data-op=photo] { grid-column: 1 / -1; }
+.rt-quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.rt-qbtn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 66px; padding: 8px 4px; background: var(--bg2); border: 1px solid var(--line2); border-radius: 8px; cursor: pointer; text-align: center; color: var(--fg); }
+.rt-qbtn b { font-size: 12px; line-height: 1.2; }
+.rt-qbtn:hover { border-color: var(--accent); }
+.rt-qbtn.on { border-color: var(--accent); background: #1f6feb33; box-shadow: inset 0 0 0 1px var(--accent); }
+.rt-qpanel { display: flex; flex-direction: column; gap: 5px; background: var(--bg2); border: 1px solid var(--line2); border-radius: 8px; padding: 8px; }
+.rt-qlabel { font-size: 11px; font-weight: 600; color: var(--fg2); text-transform: uppercase; letter-spacing: .04em; margin-top: 3px; }
+.rt-qhelp { font-size: 11.5px; color: var(--fg3); line-height: 1.35; }
+.rt-qbit { width: 100%; }
+.rt-seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; }
+.rt-segbtn { background: var(--bg3, var(--bg2)); border: 0; border-right: 1px solid var(--line2); padding: 6px 4px; font-size: 12px; cursor: pointer; color: var(--fg); }
+.rt-segbtn:last-child { border-right: 0; }
+.rt-segbtn:hover { background: var(--line2); }
+.rt-segbtn.on { background: var(--accent2); color: #fff; font-weight: 600; }
+.rt-more { margin-top: 2px; }
 .rt-fold { background: var(--bg3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 .rt-fold > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
 .rt-fold[open] > summary { margin-bottom: 6px; }

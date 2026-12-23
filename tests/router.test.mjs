@@ -298,7 +298,7 @@ test('router job streams to completion; stop holds then resets without losing th
     const info = await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 60000))]);
     assert.ok(!info.aborted && info.errors === 0, version + ' completed');
     await settle(ctl);
-    assert.ok(Math.abs(ctl.wpos.x) < 1e-3 && Math.abs(ctl.wpos.z - O.safeZ) < 1e-3, 'returns to X0 Y0 at safe Z');
+    assert.ok(Math.abs(ctl.wpos.x) < 1e-3 && Math.abs(ctl.wpos.z - cam.endLift(device, O.safeZ)) < 1e-3, 'lifts 6 mm, then returns to X0 Y0');
     assert.equal(sim.log.overflow, 0);
     // run again and stop mid-way
     sim.speed = 5;
@@ -539,4 +539,73 @@ test('gentle on Z: lifts at the lift speed to just above the material, never a f
   const lifts = code.filter(l => /^G1 Z2(\.0+)?( F250)?$/.test(l));
   assert.equal(lifts.length, 2, 'two lifts between the three squares, to 2 mm');
   assert.ok(code.includes(`G1 Z${O.safeZ} F250`), 'the safe height at the start, at the lift speed');
+  // finished: straight up 6 mm above the material before the spindle stops and the head moves
+  const m5 = code.indexOf('M5'), lastZ = code.slice(0, m5).findLast(l => /^G1 Z/.test(l));
+  assert.match(lastZ, /^G1 Z6(\.0+)?( F\d+)?$/, 'lifts to 6 mm at the end: ' + lastZ);
+  assert.ok(!code.slice(code.indexOf(lastZ) + 1, m5).some(l => /^G[01] /.test(l)), 'no move between the lift and the spindle stop');
+  assert.equal(cam.endLift({ endLift: 10 }, 5), 10); assert.equal(cam.endLift({}, 8), 8);
+});
+
+test('after a carve the head goes back to where it started, ready to run it again', async () => {
+  const O = job({ op: 'pocket', depth: 1, passDepth: 1, tool: { type: 'flat', dia: 3.175 } });
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [15, 5], [15, 12], [5, 12]] }] }, O, device, { name: 'p' });
+  for (const version of ['1.1h', '0.9j']) {
+    const { ctl } = await connect({ version, speed: 200 });
+    ctl.jog(100, 100, -20, 5000); await settle(ctl); ctl.zero('XYZ'); await settle(ctl);
+    ctl.jog(12, 7, 3, 3000); await settle(ctl);                     // the head waits off zero, 3 mm up
+    const start = { ...ctl.wpos };
+    for (let run = 0; run < 2; run++) {                              // carve, come back, carve again
+      const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+      ctl.startJob(r.gcode, { name: 'pocket' });
+      const info = await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 60000))]);
+      assert.ok(!info.aborted, version + ' completed');
+      await settle(ctl);
+      assert.ok(ctl.returnTo(start, { safeZ: O.safeZ, zFeed: 300 }));
+      await settle(ctl);
+      for (const a of 'xyz') assert.ok(Math.abs(ctl.wpos[a] - start[a]) < 1e-3, `${version} run ${run}: back at ${a} ${start[a]}, got ${ctl.wpos[a]}`);
+    }
+    // never lowered into the material, even if it started below the surface
+    assert.ok(ctl.returnTo({ x: 0, y: 0, z: -2 }, { safeZ: 5 })); await settle(ctl);
+    assert.ok(Math.abs(ctl.wpos.z) < 1e-3, 'stops at the top of the material');
+    await ctl.disconnect();
+  }
+});
+
+test('3D styles: normal carves the picture in, emboss and raised make it stand up; high resolution is 300 dpi', async () => {
+  // 60 px picture, 30 mm wide: a black disc (radius 8 mm) and a grey patch (0.4) in one corner, on white
+  const w = 60, gray = new Float32Array(w * w).fill(1);
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+    if (Math.hypot(x + 0.5 - 30, y + 0.5 - 30) < 16) gray[y * w + x] = 0;
+    else if (x < 12 && y < 12) gray[y * w + x] = 0.4;
+  }
+  const src = { gray, w, h: w }, base = { op: 'relief', width: 30, height: 30, depth: 2, smooth: 0, sharpen: 0, tool: { type: 'ball', dia: 1.588 } };
+  const at = (S, x, y) => S.T[Math.round(y / S.dy) * S.cols + Math.round(x / S.dx)];   // y counts from the front
+  const expect = { normal: [-2, 0, -1.2], emboss: [0, -2, -0.8], raised: [0, -2, 0] };   // disc, background, grey patch
+  for (const [style, [disc, back, grey]] of Object.entries(expect)) {
+    const S = await cam.reliefSurface(src, job({ ...base, reliefStyle: style }));
+    assert.ok(Math.abs(at(S, 15, 15) - disc) < 0.05, `${style}: disc at ${disc}, got ${at(S, 15, 15)}`);
+    assert.ok(Math.abs(at(S, 28, 15) - back) < 0.05, `${style}: background at ${back}, got ${at(S, 28, 15)}`);
+    assert.ok(Math.abs(at(S, 3, 27) - grey) < 0.05, `${style}: grey patch at ${grey}, got ${at(S, 3, 27)}`);
+  }
+  // older saved setting "dark areas are deepest" off still means emboss
+  assert.equal(cam.reliefStyle({ darkIsDeep: false }), 'emboss');
+  assert.equal(cam.reliefStyle({}), 'normal');
+  // raised with a flat bit: the top of the disc is never cut, the background floor is flat at the depth
+  const R = job({ ...base, reliefStyle: 'raised', tool: { type: 'flat', dia: 3.175 }, passDepth: 1 });
+  const rr = await cam.buildRouterJob(src, R, device, { name: 'raised' });
+  checkProgram(rr.gcode, R);
+  for (const c of rr.chains) for (const p of c.pts) {
+    const d = Math.hypot(p[0] - 15, p[1] - 15);   // toolpaths are in design coordinates: the bit centre stays a bit radius off the disc
+    if (d < 8 + 1.5875 - 0.4) assert.ok(p[2] >= -0.03, `raised: cut into the top of the disc at r=${d.toFixed(2)}: ${p[2]}`);
+    assert.ok(p[2] >= -2 - 1e-6, 'never deeper than the depth');
+  }
+  // high resolution: finishing lines no more than 0.085 mm (300 dpi) apart
+  const H = job({ ...base, hires: true, tool: { type: 'vbit', dia: 1.7, angle: 60, tip: 0 }, depth: 1.4, passDepth: 1.5 });
+  const hr = await cam.buildRouterJob(src, H, device, { name: 'hires' });
+  checkProgram(hr.gcode, H);
+  const ys = [...new Set(hr.chains.filter(c => c.finishing).flatMap(c => c.pts.filter(p => p[2] < -0.05 && Math.abs(p[1] - 15) < 7).map(p => +p[1].toFixed(4))))].sort((a, b) => a - b);   // the lines that cross the disc
+  let gap = 0; for (let i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] < 2) gap = Math.max(gap, ys[i] - ys[i - 1]);
+  assert.ok(ys.length > 14 / cam.DOT - 5 && gap <= cam.DOT + 1e-4, `high resolution lines ${gap.toFixed(4)} mm apart (${ys.length} lines)`);
+  const normal = await cam.buildRouterJob(src, job({ ...H, hires: false }), device, { name: 'std' });
+  assert.ok(hr.chains.filter(c => c.finishing).length > normal.chains.filter(c => c.finishing).length, 'more lines than standard');
 });

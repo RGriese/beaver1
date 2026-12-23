@@ -30,6 +30,31 @@ const OP_INFO = {
   outside: { title: 'Cut out', text: 'Cuts the shape out of the material along the outside, with tabs to hold it.', bit: 'flat-3175', depth: null },
   inside: { title: 'Cut inside', text: 'Cuts along the inside of the outlines, e.g. to cut holes.', bit: 'flat-3175', depth: null },
 };
+/** The three main carving buttons. 3D cut and High resolution carve are 3D carving; Outline trace engraves the outlines. */
+const QUICK = {
+  q3d: { title: '3D cut', icon: 'cube', op: 'relief', hires: false, styles: true, text: 'Carves the picture in 3D. Choose Normal, Emboss or Raised.' },
+  outline: { title: 'Outline trace', icon: 'trace', op: 'outline', text: 'The bit follows the outlines of the shapes, like drawing with it.' },
+  hires: { title: 'High resolution carve', icon: 'fine', op: 'relief', hires: true, styles: true, text: '3D carving with every line 0.085 mm apart (300 dpi): the most detail. Takes longer.' },
+};
+const STYLE_INFO = {
+  normal: { title: 'Normal', text: 'The picture is carved into the wood: the darkest parts are deepest.' },
+  emboss: { title: 'Emboss', text: 'The picture stands up out of the wood with its shape and shading: dark parts stay high and the light background is carved down to the depth, in a sunken panel the size of the design.' },
+  raised: { title: 'Raised', text: 'The picture stands up with a flat top at the surface of the wood, and the background around it is cleared flat to the depth. "Dark / light split" under Picture adjustments sets where the edge is.' },
+};
+/** End bits that suit each button (and style), the recommended one first. */
+const QUICK_BITS = {
+  q3d: { normal: ['ball-1588', 'ball-3175', 'v60', 'v30', 'flat-3175'], emboss: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'], raised: ['flat-3175', 'flat-2', 'flat-1', 'v60', 'ball-1588'] },
+  hires: { normal: ['v60', 'v30', 'ball-1588', 'flat-1'], emboss: ['v60', 'v30', 'ball-1588', 'flat-1'], raised: ['v60', 'flat-1', 'flat-2', 'flat-3175'] },
+  outline: ['v60', 'v30', 'flat-1', 'flat-2', 'flat-3175', 'ball-1588'],
+};
+/** Why this kind of bit, for this button. */
+function bitWhy(q, style, t) {
+  if (!t) return '';
+  if (q === 'outline') return t.type === 'vbit' ? 'A V-bit draws fine, crisp lines: the deeper it goes, the wider the line.' : t.type === 'ball' ? 'A ball nose draws soft, rounded grooves as wide as the bit.' : 'A flat end mill cuts grooves with straight sides, as wide as the bit.';
+  if (t.type === 'vbit') return `A V-bit has a sharp point, so it carves the finest detail and the crispest edges${style === 'raised' ? ', with sloped sides around the picture' : ''}. It can only go as deep as its V (${fmtNum(cam.vbitConeDepth(t), 2)} mm here).`;
+  if (t.type === 'ball') return `A ball nose leaves smooth, rounded 3D shapes. A ${fmtNum(+t.dia, 2)} mm ball cannot carve detail finer than about ${fmtNum(+t.dia / 2, 2)} mm; the smaller the ball, the finer the detail.`;
+  return style === 'raised' ? 'A flat end mill leaves a flat background and straight walls around the picture, and clears the background fastest.' : `A flat end mill leaves flat steps, not smooth slopes, and no detail narrower than ${fmtNum(+t.dia, 2)} mm. For smooth 3D shapes use a ball nose or a V-bit.`;
+}
 
 export class RouterWorkspace {
   constructor(app, el) {
@@ -127,7 +152,13 @@ export class RouterWorkspace {
     ], O, { prefs: app.prefs, onChange: () => this.changed() });
     this.forms.push(this.colorForm);
     // 4. what to carve
-    this.opCards = h('div', { class: 'rt-ops' }, ...Object.entries(OP_INFO).map(([k, v]) => {
+    this.quickBtns = h('div', { class: 'rt-quick' }, ...Object.entries(QUICK).map(([k, v]) => {
+      const b = h('button', { class: 'rt-qbtn', type: 'button', 'data-q': k, title: v.text }, icon(v.icon, 22), h('b', {}, v.title));
+      b.onclick = () => this.setQuick(k);
+      return b;
+    }));
+    this.quickPanel = h('div', { class: 'rt-qpanel', style: 'display:none' });
+    this.opCards = h('div', { class: 'rt-ops' }, ...Object.entries(OP_INFO).filter(([k]) => !Object.values(QUICK).some(q => q.op === k)).map(([k, v]) => {
       const c = h('button', { class: 'rt-op', type: 'button', 'data-op': k, title: v.text }, h('b', {}, v.title), h('small', {}, v.text));
       c.onclick = () => this.setOp(k);
       return c;
@@ -146,8 +177,7 @@ export class RouterWorkspace {
       { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve', help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
-      { key: 'darkIsDeep', label: 'Dark areas are deepest', type: 'check', show: o => o.op === 'relief' },
-      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && o.op !== 'vcarve' },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && o.op !== 'vcarve' && !(o.op === 'relief' && o.hires) },
       { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
@@ -159,7 +189,7 @@ export class RouterWorkspace {
       { key: 'sharpen', label: 'Sharpen (more detail)', type: 'range', min: 0, max: 100, show: o => o.op !== 'layers', help: 'Gives fine edges more contrast, so small details stand out in the carving.' },
       { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4, show: o => o.op !== 'layers' },
       { key: 'invert', label: 'Invert (swap light and dark)', type: 'check', show: o => o.op !== 'layers' },
-      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => !['relief', 'photo', 'layers'].includes(o.op) },
+      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => !['photo', 'layers'].includes(o.op) && (o.op !== 'relief' || cam.reliefStyle(o) === 'raised') },
       { key: 'traceSmooth', label: 'Outline smoothing', type: 'range', min: 0, max: 3, show: o => o.op !== 'relief' && o.op !== 'photo' },
     ], O, { prefs: app.prefs, onChange: () => this.changed(), live: false });
     this.forms.push(this.adjForm);
@@ -186,7 +216,7 @@ export class RouterWorkspace {
       step(1, 'Material', matForm, this.matTip, this.bedMap),
       step(2, 'Bit and speeds', bitForm, this.speedCard, this.speedForm),
       step(3, 'Picture', this.thumb, this.picTools, this.colorForm, this.srcInfo),
-      step(4, 'What to carve', this.opCards, this.opNote = h('div', { class: 'rt-passes', style: 'display:none' }), this.layerPanel = h('div', { class: 'rt-layers', style: 'display:none' })),
+      step(4, 'What to carve', this.quickBtns, this.quickPanel, this.moreOps = h('details', { class: 'rt-fold rt-more' }, h('summary', {}, 'More carving types'), this.opCards), this.opNote = h('div', { class: 'rt-passes', style: 'display:none' }), this.layerPanel = h('div', { class: 'rt-layers', style: 'display:none' })),
       step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
       fold('Picture adjustments', this.adjForm),
       fold('Advanced settings', this.advForm),
@@ -253,6 +283,7 @@ export class RouterWorkspace {
     this.probeBtn = b('down', 'Probe Z', () => this.probe(), 'Touch plate: find the material surface automatically');
     this.checkZBtn = b('check', 'Check Z', () => this.probe({ check: true }), 'Touch plate: check that Z zero is still on the material surface, without changing it');
     this.liftBtn = b('up', 'Lift Z', () => ctl.liftZ(+this.O.safeZ || 5), 'Raise the bit to the safe height');
+    this.backBtn = b('undo', 'Back to start', () => this.backToStart(), 'Move the head back to where the last carve started, to run it again');
     // jog
     const J = this.device.jog || { step: 10, zStep: 1, feed: 1500, zFeed: 400 };
     this.jogStep = J.step; this.jogZStep = J.zStep;
@@ -283,7 +314,7 @@ export class RouterWorkspace {
       h('div', { class: 'row gap status-row' }, this.stateEl, this.probeLed, h('span', { class: 'grow' }), this.fwEl),
       this.dro,
       h('div', { class: 'btn-grid three' }, this.homeBtn, this.unlockBtn, this.resetBtn),
-      h('div', { class: 'btn-grid' }, this.zeroXYBtn, this.zeroAllBtn, this.gotoBtn, this.liftBtn),
+      h('div', { class: 'btn-grid' }, this.zeroXYBtn, this.zeroAllBtn, this.gotoBtn, this.liftBtn, this.backBtn),
       h('div', { class: 'btn-grid' }, this.probeBtn, this.checkZBtn),
       fold('Jog', h('div', {}, this.jogPad, this.stepChips), true),
       fold('Spindle', h('div', { class: 'row gap' }, h('span', {}, 'rpm'), this.rpmIn, this.spOn, this.spOff), h('button', { class: 'btn small', type: 'button', style: 'margin-top:6px', title: 'Find the command that starts your spindle', onclick: () => this.spindleTest() }, 'Spindle test…')),
@@ -319,13 +350,17 @@ export class RouterWorkspace {
     if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) { O.depth = m.maxDepth; notes.push(`depth set to ${m.maxDepth} mm`); }
     if (notes.length) toast(`${m.name}: ${notes.join(', ')}.`, 'info', 6000);
   }
-  setOp(op) {
+  setOp(op, quick = null) {
     const O = this.O, info = OP_INFO[op];
     O.op = op;
+    if (!quick && op === 'relief') O.hires = false;
     const m = cam.MATERIALS[O.material] || {};
-    // 3D carving: the finer the bit, the finer the detail (a V-bit is sharpest for cartoons and logos)
-    const bit = op === 'relief' ? (this.src?.lineArt || O.colors === 'ink' ? 'v60' : 'ball-1588') : info.bit;
-    if (!O.bitManual && bit && !m.needs) { O.bit = bit; this.applyBit(bit); }
+    if (quick) this.pickQuickBit(quick);
+    else {
+      // 3D carving: the finer the bit, the finer the detail (a V-bit is sharpest for cartoons and logos)
+      const bit = op === 'relief' ? (this.src?.lineArt || O.colors === 'ink' ? 'v60' : 'ball-1588') : info.bit;
+      if (!O.bitManual && bit && !m.needs) { O.bit = bit; this.applyBit(bit); }
+    }
     if (op === 'vcarve' && O.tool?.type !== 'vbit' && !m.needs) { O.bit = 'v60'; this.applyBit('v60'); toast('V-carve uses a V-bit: Beaver switched to the 60° V-bit. Change it under Bit if yours is different.', 'info', 7000); }
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
     if (O.tool?.type === 'vbit' && op !== 'photo') O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
@@ -334,7 +369,77 @@ export class RouterWorkspace {
     if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
   }
+  /** Which of the three buttons the current carving is, if any. */
+  quickKey() { const O = this.O; return O.op === 'relief' ? (O.hires ? 'hires' : 'q3d') : O.op === 'outline' ? 'outline' : null; }
+  /** The bits that suit a button, the recommended one first. */
+  quickBits(q) {
+    const O = this.O, style = cam.reliefStyle(O), list = QUICK_BITS[q];
+    let ids = Array.isArray(list) ? [...list] : [...list[style]];
+    // a cartoon or logo in 3D: the fine black lines need a pointed bit
+    if (q === 'q3d' && style === 'normal' && (this.src?.lineArt || O.colors === 'ink')) ids = ['v60', ...ids.filter(i => i !== 'v60')];
+    return ids;
+  }
+  /** Use the recommended bit for the button, unless the bit already chosen suits it (or the material needs its own). */
+  pickQuickBit(q) {
+    const O = this.O, m = cam.MATERIALS[O.material] || {}, ids = this.quickBits(q);
+    if (m.needs) return;
+    if (O.bitManual && ids.includes(O.bit)) return;
+    O.bit = ids[0]; this.applyBit(ids[0]);
+  }
+  setQuick(q) {
+    const Q = QUICK[q], O = this.O;
+    O.hires = !!Q.hires;
+    if (Q.styles) O.reliefStyle = cam.reliefStyle(O);
+    this.setOp(Q.op, q);
+  }
+  setStyle(style) {
+    const O = this.O, q = this.quickKey(), was = O.tool;
+    O.reliefStyle = style;
+    if (q) this.pickQuickBit(q);
+    this.fitDepth(was);
+    this.changed();
+  }
+  /** After a bit change: a V-bit can only go as deep as its V; coming off a V-bit, the depth it limited goes back up. */
+  fitDepth(was) {
+    const O = this.O, t = O.tool, m = cam.MATERIALS[O.material] || {}, cone = tl => Math.floor(cam.vbitConeDepth(tl) * 100) / 100;
+    if (t?.type === 'vbit') O.depth = Math.min(Math.abs(+O.depth || 0), cone(t));
+    else if (was?.type === 'vbit' && Math.abs(Math.abs(+O.depth || 0) - cone(was)) < 0.011) {
+      const d = OP_INFO[O.op]?.depth; if (d) O.depth = m.maxDepth ? Math.min(d, m.maxDepth) : d;
+    }
+  }
+  /** The panel under the three buttons: the style and the end bit for the project. */
+  renderQuick() {
+    if (!this.quickBtns) return;
+    const O = this.O, q = this.quickKey(), P = this.quickPanel;
+    this.quickBtns.querySelectorAll('.rt-qbtn').forEach(b => b.classList.toggle('on', b.dataset.q === q));
+    if (!q) { P.style.display = 'none'; P.replaceChildren(); this.moreOps.open = true; return; }
+    P.style.display = '';
+    const kids = [h('div', { class: 'rt-qhelp' }, QUICK[q].text)];
+    if (QUICK[q].styles) {
+      const style = cam.reliefStyle(O);
+      kids.push(h('div', { class: 'rt-qlabel' }, 'Style'),
+        h('div', { class: 'rt-seg' }, ...Object.entries(STYLE_INFO).map(([k, v]) => {
+          const b = h('button', { type: 'button', class: 'rt-segbtn' + (k === style ? ' on' : ''), 'data-style': k, title: v.text }, v.title);
+          b.onclick = () => this.setStyle(k);
+          return b;
+        })),
+        h('div', { class: 'rt-qhelp' }, STYLE_INFO[style].text));
+    }
+    const ids = this.quickBits(q), name = id => cam.TOOL_PRESETS.find(t => t.id === id)?.name || 'Custom bit';
+    const sel = h('select', { class: 'rt-qbit' }, ...ids.map((id, i) => h('option', { value: id }, (i === 0 ? '★ ' : '') + name(id))));
+    if (!ids.includes(O.bit)) sel.append(h('option', { value: O.bit }, name(O.bit) + (O.bit === 'custom' ? '' : ' (your choice)')));
+    sel.value = O.bit;
+    sel.onchange = () => {
+      const was = O.tool;
+      O.bit = sel.value; O.bitManual = true; this.applyBit(sel.value);
+      this.fitDepth(was);
+      this.changed();
+    };
+    kids.push(h('div', { class: 'rt-qlabel' }, 'End bit for this project ', h('span', { style: 'text-transform:none;font-weight:400' }, '(★ recommended)')), sel, h('div', { class: 'rt-qhelp' }, bitWhy(q, cam.reliefStyle(O), O.tool)));
+    P.replaceChildren(...kids);
+  }
   highlightOp() {
+    this.renderQuick();
     this.opCards?.querySelectorAll('.rt-op').forEach(c => {
       c.classList.toggle('on', c.dataset.op === this.O.op);
       if (c.dataset.op === 'layers') c.style.display = this.src?.kind === 'vector' ? 'none' : '';   // needs the colours of a picture
@@ -436,7 +541,7 @@ export class RouterWorkspace {
       : O.op === 'photo'
       ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
       : O.op === 'relief'
-      ? `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
+      ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
       : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : '');
     if (this.rpmIn) this.rpmIn.value = E.rpm;
     this.matTip.textContent = '💡 ' + m.note;
@@ -817,8 +922,16 @@ export class RouterWorkspace {
     if (this.app.mode !== 'router') return;
     if (info.aborted && info.error) this.explainJobError(info.error);
     else if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
-    else toast(`Carving finished in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off.' : ''}`, 'ok', 8000);
+    else {
+      const back = this.device.returnToStart !== false && this.backToStart();
+      toast(`Carving finished in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off.' : ''}${back ? '. The head is going back to where it started: click Carve to run it again.' : ''}`, 'ok', 9000);
+    }
     this.refresh();
+  }
+  /** Move the head back to where the last carve started. */
+  backToStart() {
+    const p = this.startPos; if (!p) return false;
+    return this.app.ctl.returnTo(p, { safeZ: cam.endLift(this.device, Math.max(0.5, +(this.job?.O || this.O).safeZ || 5)), zFeed: +this.device.zLiftFeed || cam.ZLIFT_FEED });
   }
   startJob() {
     const ctl = this.app.ctl, j = this.job;
@@ -826,7 +939,10 @@ export class RouterWorkspace {
     try {
       this.stopPlay();
       const gcode = j.fromFile ? cam.adaptSpindle(j.gcode, cam.spindleMode(this.device)) : j.gcode;
+      // where the head is now: it comes back here when the carve is done, ready to run it again
+      const start = ctl.wpos && [ctl.wpos.x, ctl.wpos.y, ctl.wpos.z].every(isFinite) ? { ...ctl.wpos } : null;
       ctl.startJob(gcode, { name: j.name, estimate: j.est.seconds, stopOnError: true });
+      this.startPos = start;
       this.liveJob = j;
       this.viewer.setIndex(1);
       powerBlock(true);
@@ -844,6 +960,7 @@ export class RouterWorkspace {
     if (!open) { this.stateEl.textContent = 'Disconnected'; this.stateEl.className = 'state'; for (const a of 'XYZ') this['dro' + a].textContent = '—'; this.mposEl.textContent = ''; }
     const idle = conn && !job && !alarm;
     for (const el of [this.zeroX, this.zeroY, this.zeroZ, this.zeroAllBtn, this.zeroXYBtn, this.gotoBtn, this.probeBtn, this.checkZBtn, this.liftBtn, this.spOn, ...this.jogPad.querySelectorAll('button')]) el.disabled = !idle;
+    this.backBtn.disabled = !idle || !this.startPos;
     this.homeBtn.disabled = !conn || job;
     this.unlockBtn.disabled = !conn || job;
     this.resetBtn.disabled = !conn;
@@ -1023,10 +1140,12 @@ export class RouterWorkspace {
       { key: 'transfer', label: 'Sending', type: 'select', options: { buffered: 'Buffered (fast)', sync: 'One line at a time (safest)' } },
       { key: 'rxBuffer', label: 'Controller buffer (bytes)', type: 'number', int: true, min: 16, max: 1024 },
       { key: 'unlockAfterStop', label: 'Unlock automatically after Stop', type: 'check' },
-      { key: 'returnToOrigin', label: 'Return to X0 Y0 when a job ends', type: 'check' },
+      { key: 'returnToStart', label: 'Go back to the start position after a carve (ready to carve again)', type: 'check' },
+      { key: 'returnToOrigin', label: 'End saved programs at X0 Y0', type: 'check' },
       { type: 'heading', label: 'Z axis (keeps the depth exact)' },
       { key: 'zLiftFeed', label: 'Lift and lower speed', type: 'speed', min: 10, help: 'Every Z move between cuts runs at this speed instead of full speed, so the Z motor does not slip and leave the bit deeper.' },
-      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut. The safe height is used at the start and the end.' },
+      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut. The safe height is used at the start.' },
+      { key: 'endLift', label: 'Lift when finished', type: 'len', min: 1, help: 'When a carve is done, the bit goes straight up this high above the material before the head moves back to the start.' },
       { type: 'heading', label: 'Speeds (for time estimates)' },
       { key: 'rapid', label: 'X/Y top speed', type: 'speed', min: 1 },
       { key: 'zRate', label: 'Z top speed', type: 'speed', min: 1 },
