@@ -12,6 +12,40 @@ export function toGray(rgba, w, h) {
   return g;
 }
 
+/**
+ * Read a picture by its black ink only: a pixel is as light as its strongest colour channel, so bright colours
+ * (magenta, yellow, red…) read as light and only black or very dark linework reads as dark. For cartoons and logos.
+ */
+export function toInk(rgba, w, h) {
+  const g = new Float32Array(w * h);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) {
+    const a = rgba[j + 3] / 255;
+    const v = Math.max(rgba[j], rgba[j + 1], rgba[j + 2]) / 255;
+    g[i] = v * a + (1 - a);
+  }
+  return g;
+}
+
+/** True for a flat-coloured drawing with black linework (a cartoon or a logo), as opposed to a photo. rgba is composited on white. */
+export function looksLikeLineArt(rgba) {
+  let used = 0, ink = 0, colourful = 0;
+  const bins = new Map(), step = Math.max(1, Math.floor(rgba.length / 4 / 250000)) * 4;
+  for (let j = 0; j < rgba.length; j += step) {
+    const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mn > 235) continue;                                   // white or transparent background
+    used++;
+    if (mx < 60) ink++;
+    else if (mx > 110 && (mx - mn) / mx > 0.35) colourful++;
+    const k = (r >> 5) << 6 | (g >> 5) << 3 | (b >> 5);
+    bins.set(k, (bins.get(k) || 0) + 1);
+  }
+  if (used < 50) return false;
+  const top = [...bins.values()].sort((a, b) => b - a).slice(0, 8).reduce((a, b) => a + b, 0);
+  // black ink and bright flat colours, with few in-between tones (photos have many)
+  const other = 1 - (ink + colourful) / used;
+  return ink / used > 0.05 && colourful / used > 0.1 && other < 0.15 && top / used > 0.7;
+}
+
 /** Resample gray image to cols × rows (box filter when shrinking, bilinear when enlarging). */
 export function resample(src, sw, sh, cols, rows) {
   cols = Math.max(1, cols | 0); rows = Math.max(1, rows | 0);

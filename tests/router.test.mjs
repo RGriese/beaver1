@@ -380,6 +380,17 @@ test('spindle modes: M3 S…, plain M3, or switched by hand; opened files are ad
   }
 });
 
+test('V-bits: the 60° engraving bit is 1.7 mm wide, and a cut deeper than its point is flagged', () => {
+  const v60 = cam.TOOL_PRESETS.find(t => t.id === 'v60');
+  assert.equal(v60.dia, 1.7); assert.equal(v60.angle, 60);
+  assert.ok(Math.abs(cam.vbitConeDepth(v60) - 0.85 / Math.tan(Math.PI / 6)) < 1e-9, 'point is about 1.47 mm long');
+  assert.equal(cam.vbitConeDepth({ type: 'flat', dia: 3.175 }), Infinity);
+  const base = { ...cam.defaultCam(), op: 'outline', tool: { ...v60 }, material: 'wood', feed: 600, plunge: 150, rpm: 10000, passDepth: 0.5 };
+  const msgs = d => cam.checkCutting({ ...base, depth: d }, device).map(c => c.msg).join(' ');
+  assert.doesNotMatch(msgs(1), /point is only/);
+  assert.match(msgs(2), /point is only 1\.47 mm long.*1\.47 mm or less/);
+});
+
 test('multiple passes: equal step-downs, automatic or a chosen number of passes', () => {
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11 }), { passes: 3, each: 1 });
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11, passMode: 'count', passes: 6 }), { passes: 6, each: 0.5 });

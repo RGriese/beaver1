@@ -15,7 +15,7 @@ const { planJob } = await import('../src/js/core/planner.js');
 const { generateGcode, parseGcodeMoves, cleanGcodeLines } = await import('../src/js/core/gcode.js');
 const { estimateOps } = await import('../src/js/core/estimate.js');
 const { importDXF } = await import('../src/js/core/dxf.js');
-const { dither, resample, adjust } = await import('../src/js/core/image.js');
+const { dither, resample, adjust, toGray, toInk, looksLikeLineArt } = await import('../src/js/core/image.js');
 const { traceMask } = await import('../src/js/core/trace.js');
 const { offsetPolys, boolean } = await import('../src/js/core/clip.js');
 const { defaultDevice, defaultPrefs, DEVICE_PRESETS } = await import('../src/js/core/settings.js');
@@ -259,4 +259,19 @@ test('all device presets are complete', () => {
   for (const p of Object.values(DEVICE_PRESETS)) for (const k of (p.kind === 'router' ? routerKeys : laserKeys)) assert.ok(k in p, `${p.name} missing ${k}`);
   assert.equal(DEVICE_PRESETS['atomstack-c4pro'].width, 420);
   assert.equal(DEVICE_PRESETS['atomstack-c4pro-router'].spindleMaxRpm, 12000);
+});
+
+test('cartoons and logos: black ink reads as dark, bright colours as light; photos are not mistaken for cartoons', () => {
+  const px = (...c) => Uint8ClampedArray.from(c.flat());
+  const magenta = [224, 0, 122, 255], black = [0, 0, 0, 255], white = [255, 255, 255, 255], yellow = [250, 230, 0, 255];
+  const g = toGray(px(magenta, black, white, yellow), 4, 1), ink = toInk(px(magenta, black, white, yellow), 4, 1);
+  assert.ok(g[0] < 0.4, 'by brightness, magenta is dark');
+  assert.ok(ink[0] > 0.8 && ink[1] < 0.05 && ink[2] === 1 && ink[3] > 0.9, 'by ink, only black is dark');
+  // a cartoon: white background, black lines, flat magenta and yellow
+  const cartoon = [], photo = [];
+  for (let i = 0; i < 4000; i++) cartoon.push(i % 10 < 4 ? white : i % 10 < 6 ? black : i % 10 < 9 ? magenta : yellow);
+  for (let i = 0; i < 4000; i++) { const t = (i * 7919) % 256; photo.push([t, (t * 3) % 200 + 20, (t * 5) % 180 + 30, 255]); }   // many in-between tones
+  assert.equal(looksLikeLineArt(px(...cartoon)), true);
+  assert.equal(looksLikeLineArt(px(...photo)), false);
+  assert.equal(looksLikeLineArt(px(...cartoon.map(c => c === magenta || c === yellow ? [128, 128, 128, 255] : c))), false, 'black and grey only: brightness already works');
 });

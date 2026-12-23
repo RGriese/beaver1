@@ -21,7 +21,8 @@ export const TOOL_PRESETS = [
   { id: 'ball-3175', name: '1/8" (3.175 mm) ball nose, 2 flutes', type: 'ball', dia: 3.175, flutes: 2 },
   { id: 'ball-1588', name: '1/16" (1.588 mm) ball nose, 2 flutes', type: 'ball', dia: 1.588, flutes: 2 },
   { id: 'v30', name: '30° V-bit, 3.175 mm, 0.1 mm tip', type: 'vbit', dia: 3.175, angle: 30, tip: 0.1, flutes: 1 },
-  { id: 'v60', name: '60° V-bit, 6 mm', type: 'vbit', dia: 6, angle: 60, tip: 0, flutes: 2 },
+  { id: 'v60', name: '60° V-bit, 1.7 mm wide (engraving bit)', type: 'vbit', dia: 1.7, angle: 60, tip: 0, flutes: 2 },
+  { id: 'v60-6', name: '60° V-bit, 6 mm', type: 'vbit', dia: 6, angle: 60, tip: 0, flutes: 2 },
   { id: 'v90', name: '90° V-bit, 6 mm', type: 'vbit', dia: 6, angle: 90, tip: 0, flutes: 2 },
   { id: 'diamond', name: 'Diamond engraving bit, 90°, 0.3 mm tip (tile, glass, stone)', type: 'vbit', dia: 3.175, angle: 90, tip: 0.3, flutes: 1, diamond: true },
 ];
@@ -107,6 +108,13 @@ export function chipRange(material, tool) {
 /**
  * Check feeds and speeds against what keeps a bit alive. Returns [{ level: 'ok'|'warn'|'danger', msg }].
  */
+/** How deep a V-bit's pointed part reaches before its full width (deeper, the straight part cuts too). */
+export function vbitConeDepth(tool = {}) {
+  if (tool.type !== 'vbit') return Infinity;
+  const half = Math.max(1, Math.min(179, +tool.angle || 60)) * Math.PI / 360;
+  return Math.max(0, ((+tool.dia || 3.175) - (+tool.tip || 0)) / 2) / Math.tan(half);
+}
+
 export function checkCutting(O, device = {}) {
   const tool = O.tool || {}, flutes = clampN(Math.round(+tool.flutes || 2), 1, 4);
   const rpm = +O.rpm || 0, feed = +O.feed || 0, out = [];
@@ -129,6 +137,8 @@ export function checkCutting(O, device = {}) {
   else if (chip < lo * 0.95) out.push({ level: 'warn', msg: `Chip load ${fmt(chip)} mm is low: the bit may rub and heat up. Raise the feed or lower the rpm.` });
   else if (chip > hi * 1.5) out.push({ level: 'danger', msg: `Chip load ${fmt(chip)} mm is far too high: this can snap the bit. Lower the feed or raise the rpm.` });
   else if (chip > hi * 1.05) out.push({ level: 'warn', msg: `Chip load ${fmt(chip)} mm is high: risk of chipping or breaking the bit. Lower the feed or raise the rpm.` });
+  const cone = vbitConeDepth(tool), depth = Math.abs(+O.depth || 0);
+  if (O.op !== 'photo' && depth > cone + 0.01) out.push({ level: 'warn', msg: `This V-bit is ${fmtLen(+tool.dia)} wide, so its point is only ${(Math.round(cone * 100) / 100)} mm long. Deeper than that, its straight part cuts too and the lines come out wider than planned. Set the depth to ${(Math.floor(cone * 100) / 100)} mm or less.` });
   const pd = +O.passDepth || 0, dia = +tool.dia || 3.175;
   if (pd > sug.passDepth * 2 || pd > dia) out.push({ level: 'danger', msg: `${pd} mm per pass is much deeper than the suggested ${sug.passDepth} mm: high risk of breaking the bit.` });
   else if (pd > sug.passDepth * 1.25) out.push({ level: 'warn', msg: `${pd} mm per pass is deeper than the suggested ${sug.passDepth} mm.` });
@@ -152,6 +162,8 @@ export const OPERATIONS = {
 export function defaultCam() {
   return {
     op: 'relief',
+    colors: 'brightness',   // 'brightness' (photos) | 'ink' (black lines only: cartoons, logos)
+    bitSizes: {},           // the user's own measurements per bit preset: { id: { dia, angle, tip, flutes } }
     width: 100, height: 100, lockAspect: true,
     // material (stock) and where the design sits on it; X0 Y0 = lower-left corner of the material
     material: 'wood', autoFeeds: true,
@@ -222,7 +234,7 @@ export function toolKernel(tool, cell) {
  * the user's adjustments applied. Row 0 is the TOP of the picture.
  */
 export function prepareGray(src, cols, rows, O) {
-  const g = resample(src.gray, src.w, src.h, cols, rows);
+  const g = resample(O.colors === 'ink' && src.grayInk ? src.grayInk : src.gray, src.w, src.h, cols, rows);
   adjust(g, cols, rows, { brightness: +O.brightness || 0, contrast: +O.contrast || 0, gamma: +O.gamma || 1, invert: !!O.invert });
   for (let p = 0; p < (O.smooth | 0); p++) boxBlur(g, cols, rows);
   return g;

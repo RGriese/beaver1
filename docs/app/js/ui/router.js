@@ -8,7 +8,7 @@ import { formatDuration } from '../core/estimate.js';
 import { importSVG } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
 import { worldPolys } from '../core/shapes.js';
-import { toGray, loadImageElement } from '../core/image.js';
+import { toGray, toInk, looksLikeLineArt, loadImageElement } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice } from '../core/settings.js';
 import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
@@ -34,6 +34,8 @@ export class RouterWorkspace {
     this.app = app;
     this.el = el;
     this.O = mergeDefaults(cam.defaultCam(), loadJSON('routerCam', {}));
+    // the 60° V-bit preset is now the 1.7 mm engraving bit: update settings saved with the old 6 mm size
+    if (this.O.bit === 'v60' && this.O.tool?.type === 'vbit' && +this.O.tool.dia === 6) this.applyBit('v60');
     this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
     this.job = null;           // { name, gcode, tp, est, stock, tool, warnings, fromFile }
     this.genToken = 0;
@@ -79,10 +81,19 @@ export class RouterWorkspace {
     const bitForm = form([
       { key: 'bit', label: 'Bit', type: 'select', options: bitOpts },
       { key: 'tool.type', label: 'Bit type', type: 'select', options: cam.TOOL_TYPES, show: o => o.bit === 'custom' },
-      { key: 'tool.dia', label: 'Diameter', type: 'len', min: 0.1, show: o => o.bit === 'custom' },
+      { key: 'tool.dia', label: 'Bit width', type: 'len', min: 0.1, help: 'Measure your bit across its cutting part. For a V-bit, measure the top of the V, where the point meets the straight part.' },
+      { key: 'tool.angle', label: 'V angle (°)', type: 'number', min: 10, max: 170, show: o => o.tool.type === 'vbit' },
+      { key: 'tool.tip', label: 'Tip width', type: 'len', min: 0, show: o => o.tool.type === 'vbit', help: 'The flat at the very point. 0 for a sharp point.' },
       { key: 'tool.flutes', label: 'Flutes (cutting edges)', type: 'select', numeric: true, options: [[1, '1'], [2, '2'], [3, '3'], [4, '4']], help: 'Count the spiral cutting edges on your bit. Feed speed depends on it.' },
-      { key: 'tool.angle', label: 'V angle (°)', type: 'number', min: 10, max: 170, show: o => o.bit === 'custom' && o.tool.type === 'vbit' },
-    ], O, { prefs: app.prefs, onChange: (k, v) => { if (k === 'bit') { this.applyBit(v); O.bitManual = true; } this.changed(); } });
+    ], O, { prefs: app.prefs, onChange: (k, v) => {
+      if (k === 'bit') { this.applyBit(v); O.bitManual = true; }
+      else if (k.startsWith('tool.') && O.bit !== 'custom') {
+        // remember the user's measurement for this bit, and keep it when the carving type changes
+        const t = O.tool; O.bitSizes = { ...(O.bitSizes || {}), [O.bit]: { dia: +t.dia, angle: +t.angle, tip: +t.tip, flutes: +t.flutes } };
+        O.bitManual = true;
+      }
+      this.changed();
+    } });
     this.speedForm = form([
       { key: 'autoFeeds', label: 'Use the suggested settings', type: 'check' },
       { key: 'feed', label: 'Feed rate', type: 'speed', min: 10, show: o => !o.autoFeeds },
@@ -101,6 +112,11 @@ export class RouterWorkspace {
       pb('rotCCW', 'Rotate left', () => this.rotatePicture(-1), 'Turn the picture 90° to the left'),
       pb('rotCW', 'Rotate right', () => this.rotatePicture(1), 'Turn the picture 90° to the right'),
       pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
+    // how the colours are read: photos by brightness, cartoons and logos by their black ink
+    this.colorForm = form([
+      { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: () => this.src?.kind === 'image' },
+    ], O, { prefs: app.prefs, onChange: () => this.changed() });
+    this.forms.push(this.colorForm);
     // 4. what to carve
     this.opCards = h('div', { class: 'rt-ops' }, ...Object.entries(OP_INFO).map(([k, v]) => {
       const c = h('button', { class: 'rt-op', type: 'button', 'data-op': k, title: v.text }, h('b', {}, v.title), h('small', {}, v.text));
@@ -158,8 +174,8 @@ export class RouterWorkspace {
     this.left.replaceChildren(
       step(1, 'Material', matForm, this.matTip, this.bedMap),
       step(2, 'Bit and speeds', bitForm, this.speedCard, this.speedForm),
-      step(3, 'Picture', this.thumb, this.picTools, this.srcInfo),
-      step(4, 'What to carve', this.opCards),
+      step(3, 'Picture', this.thumb, this.picTools, this.colorForm, this.srcInfo),
+      step(4, 'What to carve', this.opCards, this.opNote = h('div', { class: 'rt-passes', style: 'display:none' })),
       step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
       fold('Picture adjustments', this.adjForm),
       fold('Advanced settings', this.advForm),
@@ -274,7 +290,8 @@ export class RouterWorkspace {
   changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); if (this.src) { this.showBusy(true); this.regenerate(); } }
   applyBit(id) {
     const t = cam.TOOL_PRESETS.find(p => p.id === id);
-    if (t) this.O.tool = { type: t.type, dia: t.dia, angle: t.angle || 60, tip: t.tip || 0, flutes: t.flutes || 2, diamond: !!t.diamond };
+    const my = (this.O.bitSizes || {})[id] || {};    // the user's own measurements of this bit
+    if (t) this.O.tool = { type: t.type, dia: my.dia || t.dia, angle: my.angle || t.angle || 60, tip: my.tip ?? t.tip ?? 0, flutes: my.flutes || t.flutes || 2, diamond: !!t.diamond };
   }
   /** A new material: make sure the bit, operation and depth are ones that will not ruin the bit. */
   onMaterial() {
@@ -296,12 +313,23 @@ export class RouterWorkspace {
     const m = cam.MATERIALS[O.material] || {};
     if (!O.bitManual && info.bit && !m.needs) { O.bit = info.bit; this.applyBit(info.bit); }
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
+    if (O.tool?.type === 'vbit' && op !== 'photo') O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
     if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
     O.stepover = op === 'relief' ? 15 : 40;
     if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
   }
-  highlightOp() { this.opCards?.querySelectorAll('.rt-op').forEach(c => c.classList.toggle('on', c.dataset.op === this.O.op)); }
+  highlightOp() {
+    this.opCards?.querySelectorAll('.rt-op').forEach(c => c.classList.toggle('on', c.dataset.op === this.O.op));
+    // cartoons and logos: the fine black lines need a pointed bit
+    const lineArt = this.src?.kind === 'image' && this.O.colors === 'ink';
+    if (this.opNote) {
+      this.opNote.style.display = lineArt ? '' : 'none';
+      this.opNote.textContent = lineArt ? (['photo', 'outline'].includes(this.O.op)
+        ? '💡 Good choice for a cartoon or logo: the V-bit follows the fine black lines.'
+        : '💡 For a cartoon or logo, Photo engraving (sharpest) or Engrave lines keep the fine black lines. Carve out and 3D carving need a bit narrower than the lines, so thin lines are lost.') : '';
+    }
+  }
   effectiveCam() {
     const O = structuredClone(this.O);
     if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
@@ -426,6 +454,10 @@ export class RouterWorkspace {
       else throw new Error('This file type is not supported. Use a picture (JPG, PNG, BMP, GIF, WebP) or a drawing (SVG, DXF).');
       if (src.kind === 'vector' && !src.polys.length) throw new Error('No shapes were found in this drawing.');
       this.src = src;
+      if (src.kind === 'image') {
+        this.O.colors = src.lineArt ? 'ink' : 'brightness';
+        if (src.lineArt) toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
+      }
       const O = this.O;
       // size: fit into 80 % of the material, keep proportions, centre it
       let w = src.natW || O.stockW * 0.8, hh = w / src.aspect;
@@ -992,9 +1024,10 @@ class CarveWizard {
 export function rotateSource(src, dir) {
   const cw = dir > 0, out = { ...src, turns: ((src.turns || 0) + (cw ? 1 : 3)) % 4, aspect: 1 / src.aspect };
   if (src.kind === 'image') {
-    const { w, h: H, gray } = src, g = new Float32Array(w * H);   // row 0 is the top of the picture
-    for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) g[y * H + x] = cw ? gray[(H - 1 - x) * w + y] : gray[x * w + (w - 1 - y)];
-    Object.assign(out, { gray: g, w: H, h: w, pw: src.ph, ph: src.pw });
+    const { w, h: H } = src;                                        // row 0 is the top of the picture
+    const turn = gray => { const g = new Float32Array(w * H); for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) g[y * H + x] = cw ? gray[(H - 1 - x) * w + y] : gray[x * w + (w - 1 - y)]; return g; };
+    Object.assign(out, { gray: turn(src.gray), w: H, h: w, pw: src.ph, ph: src.pw });
+    if (src.grayInk) out.grayInk = turn(src.grayInk);
   } else {
     const W = src.natW, H = src.natH;                              // Y up, origin at the lower left
     out.polys = src.polys.map(p => ({ closed: p.closed, pts: p.pts.map(([x, y]) => cw ? [y, W - x] : [H - y, x]) }));
@@ -1021,9 +1054,10 @@ async function pictureSource(name, dataURL) {
   const c = document.createElement('canvas'); c.width = w; c.height = hgt;
   const g = c.getContext('2d', { willReadFrequently: true });
   g.fillStyle = '#fff'; g.fillRect(0, 0, w, hgt); g.drawImage(im, 0, 0, w, hgt);
-  const gray = toGray(g.getImageData(0, 0, w, hgt).data, w, hgt);
+  const rgba = g.getImageData(0, 0, w, hgt).data;
+  const gray = toGray(rgba, w, hgt), grayInk = toInk(rgba, w, hgt), lineArt = looksLikeLineArt(rgba);
   const thumb = h('img', { src: dataURL, alt: name });
-  return { kind: 'image', name, gray, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
+  return { kind: 'image', name, gray, grayInk, lineArt, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
 }
 
 function vectorSource(name, r) {
