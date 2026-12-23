@@ -306,6 +306,47 @@ test('router job streams to completion; stop holds then resets without losing th
   }
 });
 
+test('a refused line: harmless defaults are skipped, anything else stops with the exact line and error', async () => {
+  const O = job({ op: 'pocket', depth: 1, passDepth: 1, tool: { type: 'flat', dia: 3.175 } });
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [15, 5], [15, 12], [5, 12]] }] }, O, device, { name: 'p' });
+  const run = async (reject) => {
+    const { ctl } = await connect({ speed: 300, reject });
+    const logs = []; ctl.addEventListener('log', e => logs.push(e.detail?.text || e.detail?.msg || JSON.stringify(e.detail)));
+    const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+    ctl.startJob(r.gcode, { name: 'p', stopOnError: true });
+    const info = await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 60000))]);
+    await settle(ctl); await ctl.disconnect();
+    return { info, logs };
+  };
+  { // firmware without G17/G94: the job still runs to the end
+    const { info } = await run(/^G(17|94)$/);
+    assert.ok(!info.aborted, 'completed: ' + info.reason);
+  }
+  { // firmware that refuses the dwell: stop, and say exactly what happened (not "Stopped by user")
+    const { info } = await run(/^G4 /);
+    assert.ok(info.aborted);
+    assert.doesNotMatch(info.reason, /by user/);
+    assert.match(info.reason, /rejected line \d+ of \d+: G4 P/);
+    assert.equal(info.error.line.startsWith('G4 P'), true);
+    assert.match(info.error.error, /^error:20/);
+  }
+  { // the stop after a refused line holds the motion first: no 'reset while in motion' alarm, zero kept
+    // the first cutting move is refused while the rapid to the start point is still moving
+    const { sim, ctl } = await connect({ speed: 1, reject: /^G1 / });
+    ctl.jog(100, 100, -10, 5000); await settle(ctl); ctl.zero('XYZ'); await settle(ctl);
+    const wco = { ...sim.wco }, alarms = [];
+    const emit = sim.emit.bind(sim); sim.emit = t => { if (/ALARM/.test(t)) alarms.push(t.trim()); return emit(t); };
+    const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+    ctl.startJob(r.gcode, { name: 'p', stopOnError: true });
+    try {
+      await done; await new Promise(res => setTimeout(res, 2500));
+      assert.deepEqual(alarms, [], 'not reset mid-move (ALARM:3 loses the position on a real machine)');
+      assert.notEqual(ctl.state, 'Alarm', 'no alarm after an error stop');
+      assert.deepEqual(sim.wco, wco, 'work zero kept');
+    } finally { await ctl.disconnect(); }
+  }
+});
+
 test('multiple passes: equal step-downs, automatic or a chosen number of passes', () => {
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11 }), { passes: 3, each: 1 });
   assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11, passMode: 'count', passes: 6 }), { passes: 6, each: 0.5 });

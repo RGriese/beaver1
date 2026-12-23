@@ -240,7 +240,7 @@ export class RouterWorkspace {
     this.spOn = b('play', 'Spindle on', () => this.spindle(true));
     this.spOff = b('stop', 'Off', () => ctl.spindle(false));
     // job
-    this.carveBtn = b('play', 'Carve', () => this.carve(), 'Step-by-step: set up the machine and start carving', 'go big');
+    this.carveBtn = b('play', 'Carve', () => this.carve(), 'Start carving now (set X/Y/Z zero first)', 'go big');
     this.pauseBtn = b('pause', 'Pause', () => (ctl.job?.paused ? ctl.resumeJob() : ctl.pauseJob()));
     this.stopBtn = b('stop', 'Stop', () => this.stop(), 'Stop the job (lifts nothing; spindle stops)', 'danger');
     this.progress = h('div', { class: 'progress' }, h('div', { class: 'bar' }), h('span', { class: 'label' }));
@@ -657,7 +657,8 @@ export class RouterWorkspace {
     this.progress.classList.remove('on');
     this.pauseBtn.querySelector('span').textContent = ' Pause';
     if (this.app.mode !== 'router') return;
-    if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
+    if (info.aborted && info.error) this.explainJobError(info.error);
+    else if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
     else toast(`Carving finished in ${formatDuration(info.elapsed)}`, 'ok', 8000);
     this.refresh();
   }
@@ -694,8 +695,42 @@ export class RouterWorkspace {
     this.homeBtn.title = conn && ctl.fw.homingEnabled === false ? 'Homing is switched off in this controller ($22=0) — use Zero X/Y/Z instead' : 'Home the machine with its limit switches ($H)';
   }
 
-  // ============================================================ carve wizard
-  carve() { new CarveWizard(this).open(); }
+  /** The controller refused a line: say which one, what the machine replied, and what usually fixes it. */
+  explainJobError(e) {
+    const code = +(/error:\s*(\d+)/i.exec(e.error || '') || [])[1];
+    const hint = {
+      1: 'The line arrived garbled. In Router settings set Sending to "One line at a time (safest)" and try again.',
+      2: 'The line arrived garbled. In Router settings set Sending to "One line at a time (safest)" and try again.',
+      9: 'The machine was locked (alarm). Click Home, or Unlock if it has no limit switches, then Carve again.',
+      14: 'The line is too long for this controller.',
+      15: 'The move goes past the machine\'s travel. Check the X/Y zero and the design position.',
+      20: 'This controller\'s firmware does not understand this command.',
+      22: 'No feed rate was set before this move.',
+    }[code] || 'Check the console (bottom right) for more messages from the machine.';
+    alertDialog('The carve stopped', `The machine refused line ${e.n} of the job, so Beaver stopped it to protect the bit and the work:\n\n${e.line}\n\nMachine reply: ${e.error}\n\n${hint}\n\nIf this keeps happening, take a photo of this message so it can be fixed.`);
+  }
+
+  // ============================================================ carve
+  /** Start the job straight away: no checklist. Only things the machine itself requires are checked. */
+  async carve() {
+    const ctl = this.app.ctl;
+    if (!this.job || ctl.job || this._carving) return;
+    if (!ctl.transport || !ctl.ready) { alertDialog('Connect the machine first', 'Click Connect at the top right (or Simulator to try it), then Carve.'); return; }
+    // a jog or move still finishing would make the controller refuse the first lines (error:9)
+    this._carving = true;
+    try {
+      const t0 = performance.now();
+      while (/^(Jog|Run|Home)$/.test(ctl.state) && performance.now() - t0 < 10000) await new Promise(r => setTimeout(r, 100));
+    } finally { this._carving = false; }
+    if (!ctl.transport || ctl.job) return;
+    if (ctl.state === 'Alarm') { alertDialog('The machine is locked', 'Click Home, or Unlock if it has no limit switches, then Carve.'); return; }
+    if (/^(Hold|Door|Sleep)$/.test(ctl.state)) { alertDialog('The machine is not ready', `It reports "${ctl.state}". ${ctl.state === 'Hold' ? 'Click Pause to resume it, or Reset.' : ctl.state === 'Door' ? 'Close the safety door.' : 'Wait until it shows Idle.'} Then Carve.`); return; }
+    const danger = this.job.fromFile ? [] : (this.checks || []).filter(c => c.level === 'danger');
+    if (danger.length) toast('⛔ ' + danger.map(c => c.msg).join(' '), 'warn', 9000);
+    this.startJob();
+  }
+  /** Optional step-by-step setup (Machine menu). */
+  guide() { new CarveWizard(this).open(); }
 
   // ============================================================ settings
   deviceSettings() {
@@ -803,8 +838,7 @@ class CarveWizard {
         body: () => h('div', {}, h('table', { class: 'wz-sum' },
           ...[['File', j.name], ['Carving time', '≈ ' + formatDuration(j.est.seconds)], ['Deepest cut', fmtNum(-j.tp.cutBounds.minZ, 2) + ' mm'], ...(j.O ? [['Passes', ws.passNote.textContent.split('. Safe')[0]]] : []), ['Bit', cam.toolLabel(O.tool)], ['Feed / plunge', `${O.feed} / ${O.plunge} mm/min`], ['Spindle', `${O.rpm} rpm`]].map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, h('b', {}, v))))),
           ...(j.fromFile ? [] : (ws.checks || []).filter(c => c.level === 'warn' || c.level === 'danger').map(c => h('div', { class: 'rt-check ' + c.level }, (c.level === 'warn' ? '⚠ ' : '⛔ ') + c.msg))),
-          h('p', {}, 'The bit lifts to the safe height, the spindle starts, and carving begins. Wear eye and ear protection, use dust collection, and stay with the machine.'),
-          check('safety', 'I am wearing eye protection and will stay with the machine')) },
+          h('p', {}, 'The bit lifts to the safe height, the spindle starts, and carving begins.')) },
     ];
   }
   open() {
@@ -822,9 +856,9 @@ class CarveWizard {
     const nav = h('ol', { class: 'wz-steps' }, ...steps.map((st, k) => h('li', { class: (k === this.i ? 'on ' : '') + (k < this.i || (st.ok() && k !== this.i && st.key !== 'go') ? 'done' : '') }, st.title)));
     const back = h('button', { class: 'btn', type: 'button', disabled: this.i === 0 }, 'Back'); back.onclick = () => { this.i--; this.render(); };
     const last = this.i === steps.length - 1;
-    const next = h('button', { class: 'btn ' + (last ? 'go' : 'primary'), type: 'button', disabled: !s.ok() || (last && !this.done.safety) }, last ? 'Start carving' : 'Next');
+    const next = h('button', { class: 'btn ' + (last ? 'go' : 'primary'), type: 'button', disabled: !s.ok() }, last ? 'Start carving' : 'Next');
     next.onclick = () => {
-      if (last) { this.close(); this.ws.startJob(); return; }
+      if (last) { this.close(); this.ws.carve(); return; }
       this.i++; this.render();
     };
     const skip = h('a', { href: '#', class: 'muted' }, 'Skip');

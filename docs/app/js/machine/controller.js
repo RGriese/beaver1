@@ -277,7 +277,17 @@ export class Controller extends EventTarget {
     if (it.resolve) it.resolve({ ok, lines: it.collect || [], error });
     if (it.job && this.job) {
       this.job.acked++;
-      if (!ok) { this.job.errors.push({ line: it.line, error }); if (this.job.stopOnError) { this.stopJob(); return; } }
+      if (!ok) {
+        const n = this.job.acked, err = { n, line: it.line, error };
+        this.job.errors.push(err);
+        if (/^G(17|94)$/.test(it.line.replace(/\s+/g, ''))) {
+          // only restates a power-on default (XY plane, mm per minute): safe to carry on without it
+          this.log('sys', `The controller did not accept "${it.line}" (${error}). It only sets a default, so the job carries on.`);
+        } else if (this.job.stopOnError) {
+          this.stopJob(`The machine rejected line ${n} of ${this.job.total}: ${it.line} (${error})`, err);
+          return;
+        }
+      }
       if (this.job.acked >= this.job.total) this.job.finalAckSeq = this.statusSeq;
       const now = performance.now();
       if (now - (this.job.lastEmit || 0) > 150 || this.job.acked === this.job.total) { this.job.lastEmit = now; this.emit('job', this.jobInfo()); }
@@ -365,10 +375,11 @@ export class Controller extends EventTarget {
     this.emit('job', this.jobInfo());
     this.pump();
   }
-  stopJob() {
+  stopJob(reason = 'Stopped by user', error = null) {
     if (!this.transport) return;
-    const moving = this.state === 'Run' || this.state === 'Hold' || this.state === 'Jog';
-    this.abortJob('Stopped by user');
+    // a running job can have moves queued even when the last report said Idle: hold first so nothing is reset mid-move
+    const moving = !!this.job || this.state === 'Run' || this.state === 'Hold' || this.state === 'Jog';
+    this.abortJob(reason, error);
     if (this.isRouter() && this.fw.type === 'grbl' && moving) this.holdThenReset();
     else this.emergencyStop();
   }
@@ -390,10 +401,10 @@ export class Controller extends EventTarget {
   }
   /** Soft reset (Ctrl-X): clears alarms that need a reset, empties buffers. */
   async softReset() { if (this.transport) { this.abortJob('Reset'); await this.emergencyStop({ unlock: false }); } }
-  abortJob(reason) {
+  abortJob(reason, error = null) {
     if (!this.job) return;
     this.queue = this.queue.filter(q => !q.job);
-    const info = { ...this.jobInfo(), aborted: true, reason };
+    const info = { ...this.jobInfo(), aborted: true, reason, error };
     this.job = null;
     this.log('sys', `Job aborted: ${reason}`);
     this.emit('job', null); this.emit('jobdone', info);

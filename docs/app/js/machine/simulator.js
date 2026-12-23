@@ -4,13 +4,14 @@
 // case of a rapid (G0) move while the laser is lit in spindle mode.
 
 export class SimulatorTransport {
-  constructor({ version = '1.1h', laserMode = false, speed = 1, width = 420, height = 420, homing = false, router = false, probeAt = -30, zTravel = 60, probeAxes = 3, prbAfterOk = false, probeWired = true } = {}) {
+  constructor({ version = '1.1h', laserMode = false, speed = 1, width = 420, height = 420, homing = false, router = false, probeAt = -30, zTravel = 60, probeAxes = 3, prbAfterOk = false, probeWired = true, reject = null } = {}) {
     this.name = `Simulator (GRBL ${version}${router ? ', CNC router' : laserMode ? ', laser mode' : ', spindle mode'})`;
     this.router = router;
     this.probeAt = probeAt; // machine Z where the bit touches the probe plate
     // how real boards differ: axes in the [PRB:] report, report sent after the ok, plate not plugged in
     this.probeAxes = probeAxes; this.prbAfterOk = prbAfterOk; this.probeWired = probeWired;
     this.touch = false; // someone is holding the plate against the bit (touch test)
+    this.reject = reject; // RegExp: lines this firmware refuses with error:20 (to test how the app copes)
     this.v09 = version.startsWith('0.9');
     this.version = version;
     this.speed = speed; // time multiplier
@@ -106,6 +107,7 @@ export class SimulatorTransport {
     const up = line.toUpperCase();
     if (up.startsWith('$')) return this.dollar(up);
     if (this.state === 'Alarm') return this.err(9, 'Alarm lock');
+    if (this.reject && this.reject.test(up)) return this.err(20, 'Unsupported command');
     const stripped = up.replace(/\(.*?\)/g, '').replace(/;.*$/, '').replace(/\s+/g, '');
     const words = stripped.match(/[A-Z][-+]?[\d.]+/g) || [];
     if (stripped && words.join('') !== stripped) return this.err(1, 'Expected command letter');
