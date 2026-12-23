@@ -138,17 +138,25 @@
   // highlight the button for this visitor's computer
   const mac = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad/i.test(navigator.userAgent);
   document.getElementById(mac ? 'dl-mac' : 'dl-win').classList.add('primary');
-  // link each button straight to its file in the newest release, whatever the file is called
-  fetch(`https://api.github.com/repos/${owner}/${repo}/releases/latest`).then(r => r.ok ? r.json() : null).then(r => {
-    if (!r) return;
-    const files = r.assets || [];
-    const pick = test => files.find(a => test(a.name.toLowerCase()));
-    const win = pick(n => n.endsWith('.exe') && !n.includes('portable')), port = pick(n => n.endsWith('.exe') && n.includes('portable')), dmg = pick(n => n.endsWith('.dmg'));
-    if (win) document.getElementById('dl-win').href = win.browser_download_url;
-    if (port) document.getElementById('dl-portable').href = port.browser_download_url;
-    if (dmg) document.getElementById('dl-mac').href = dmg.browser_download_url;
-    if (r.tag_name) document.getElementById('version').textContent = `Latest version ${r.tag_name.replace(/^v/, '')}, released ${new Date(r.published_at).toLocaleDateString()}`;
-  }).catch(() => {});
+  // link each button straight to its file: the newest release first, otherwise the downloads folder
+  // of the repository (large files there are stored with Git LFS, which the /raw/ link serves)
+  const kinds = { 'dl-win': n => n.endsWith('.exe') && !n.includes('portable'), 'dl-portable': n => n.endsWith('.exe') && n.includes('portable'), 'dl-mac': n => n.endsWith('.dmg') };
+  const ver = n => (n.match(/(\d+)\.(\d+)\.(\d+)/) || [0, 0, 0, 0]).slice(1).map(Number);
+  const newest = list => list.slice().sort((a, b) => { const x = ver(a.name), y = ver(b.name); return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; })[0];
+  const getJSON = url => fetch(url).then(r => r.ok ? r.json() : null).catch(() => null);
+  Promise.all([getJSON(`https://api.github.com/repos/${owner}/${repo}/releases/latest`), getJSON(`https://api.github.com/repos/${owner}/${repo}/contents/downloads`)]).then(([rel, dir]) => {
+    const assets = (rel && rel.assets) || [], files = Array.isArray(dir) ? dir.filter(f => f.type === 'file') : [];
+    let shown = null;
+    for (const [id, test] of Object.entries(kinds)) {
+      const a = newest(assets.filter(f => test(f.name.toLowerCase())));
+      if (a) { document.getElementById(id).href = a.browser_download_url; continue; }
+      const f = newest(files.filter(f => test(f.name.toLowerCase())));
+      if (f) { document.getElementById(id).href = `${base}/raw/main/${f.path}`; if (id === 'dl-win') shown = ver(f.name).join('.'); }
+    }
+    const v = document.getElementById('version');
+    if (rel && rel.tag_name) v.textContent = `Latest version ${rel.tag_name.replace(/^v/, '')}, released ${new Date(rel.published_at).toLocaleDateString()}`;
+    else if (shown) v.textContent = `Latest version ${shown}`;
+  });
   // share link for the web version
   const webURL = new URL('app/', location.href).href;
   document.getElementById('copy-web').onclick = async e => {

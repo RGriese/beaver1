@@ -7,7 +7,7 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download Beaver from the Releases page](https://github.com/RGriese/beaver1/releases/latest)** and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.2.2.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.2.2.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
