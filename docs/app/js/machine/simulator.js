@@ -4,10 +4,13 @@
 // case of a rapid (G0) move while the laser is lit in spindle mode.
 
 export class SimulatorTransport {
-  constructor({ version = '1.1h', laserMode = false, speed = 1, width = 420, height = 420, homing = false, router = false, probeAt = -30, zTravel = 60 } = {}) {
+  constructor({ version = '1.1h', laserMode = false, speed = 1, width = 420, height = 420, homing = false, router = false, probeAt = -30, zTravel = 60, probeAxes = 3, prbAfterOk = false, probeWired = true } = {}) {
     this.name = `Simulator (GRBL ${version}${router ? ', CNC router' : laserMode ? ', laser mode' : ', spindle mode'})`;
     this.router = router;
     this.probeAt = probeAt; // machine Z where the bit touches the probe plate
+    // how real boards differ: axes in the [PRB:] report, report sent after the ok, plate not plugged in
+    this.probeAxes = probeAxes; this.prbAfterOk = prbAfterOk; this.probeWired = probeWired;
+    this.touch = false; // someone is holding the plate against the bit (touch test)
     this.v09 = version.startsWith('0.9');
     this.version = version;
     this.speed = speed; // time multiplier
@@ -163,19 +166,23 @@ export class SimulatorTransport {
   probeMove(nz, k) {
     if (nz === null) return this.err(26, 'No axis words');
     if (!(this.modal.f > 0)) return this.err(22, 'Undefined feed rate');
+    if (!this.v09 && this.probeSignal()) { this.state = 'Alarm'; this.planner = []; this.emit('ALARM:4\r\n'); return this.ok(); }
     const from = this.lastTarget();
     const target = this.modal.abs ? nz * k + this.wco.z : from.z + nz * k;
-    const hit = target <= this.probeAt && from.z >= this.probeAt;
+    const hit = this.probeWired && target <= this.probeAt && from.z >= this.probeAt;
     const end = { ...from, z: hit ? this.probeAt : target };
     this.queueMove(end, this.modal.f);
     this.planner.push({ callback: () => {
       const p = this.pos, f3 = v => v.toFixed(3);
-      this.emit(`[PRB:${f3(p.x)},${f3(p.y)},${f3(p.z)}${this.v09 ? '' : `:${hit ? 1 : 0}`}]\r\n`);
-      if (hit) this.ok(); else { this.state = 'Alarm'; this.planner = []; this.emit(this.v09 ? 'ALARM: Probe fail\r\n' : 'ALARM:5\r\n'); }
+      const axes = [p.x, p.y, p.z, 0, 0, 0].slice(0, Math.max(3, this.probeAxes)).map(f3).join(',');
+      const report = `[PRB:${axes}${this.v09 ? '' : `:${hit ? 1 : 0}`}]\r\n`;
+      if (hit) { if (this.prbAfterOk) { this.ok(); this.emit(report); } else { this.emit(report); this.ok(); } }
+      else { this.emit(report); this.state = 'Alarm'; this.planner = []; this.emit(this.v09 ? 'ALARM: Probe fail\r\n' : 'ALARM:5\r\n'); this.ok(); }
       this.pendingOk = null;
     } });
     this.pendingOk = 'probe';
   }
+  probeSignal() { return this.probeWired && (this.touch || this.pos.z <= this.probeAt + 1e-6); }
   workPos() { return { x: this.pos.x - this.wco.x, y: this.pos.y - this.wco.y, z: this.pos.z - this.wco.z }; }
   lastTarget() { const b = this.planner.length ? this.planner[this.planner.length - 1] : this.active; return b && b.to ? b.to : this.pos; }
   targetWork() { const t = this.lastTarget(); return { x: t.x - this.wco.x, y: t.y - this.wco.y, z: t.z - this.wco.z }; }
@@ -229,7 +236,7 @@ export class SimulatorTransport {
     if (this.v09) return `<${this.state},MPos:${f3(p.x)},${f3(p.y)},${f3(p.z)},WPos:${f3(w.x)},${f3(w.y)},${f3(w.z)}>`;
     const feed = this.active && this.active.dur ? Math.round(Math.hypot(this.active.to.x - this.active.from.x, this.active.to.y - this.active.from.y) / (this.active.dur / 60000)) : 0;
     const st = this.state === 'Hold' ? 'Hold:0' : this.state;
-    const pn = p.z <= this.probeAt + 1e-6 ? '|Pn:P' : '';
+    const pn = this.probeSignal() ? '|Pn:P' : '';
     return `<${st}|MPos:${f3(p.x)},${f3(p.y)},${f3(p.z)}|FS:${feed},${this.modal.spindle ? this.modal.s : 0}${pn}|Ov:${this.ov.feed},${this.ov.rapid},${this.ov.spindle}|WCO:${f3(this.wco.x)},${f3(this.wco.y)},${f3(this.wco.z)}>`;
   }
 

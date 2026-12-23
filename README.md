@@ -11,9 +11,9 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.2.1.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.1-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.2.1-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.2.2.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.2-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.2.2-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -28,8 +28,9 @@ The left panel walks through the steps from top to bottom:
    * The depth per pass is kept conservative for a light 200 W machine.
    * If you type your own values, each one is checked and you get a ✓, ⚠ or ⛔ with advice.
    * Tile needs a diamond engraving bit, and mild steel a carbide V‑bit. Beaver switches to the right bit, limits tile and steel to shallow engraving, and blocks unsafe combinations.
-3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it.
+3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it. **Rotate left / Rotate right** turn it 90° to suit the material, and **Fit to material** makes it as big as the material allows (5 mm margin), centred. If turning it would make it noticeably bigger, Beaver says so.
 4. **What to carve**: choose one of these:
+   * **Photo engraving**, the best choice for photos and portraits. A 30° V‑bit engraves parallel lines 0.3–0.7 mm apart, and each groove is as wide as the picture is dark at that spot, so the grooved share of the surface matches the darkness, like the dots of a printed photo. One shallow pass (about 0.65 mm deep at most with 0.45 mm lines). On **bare wood** the grooves read as dark; for the most contrast, paint or stain the board dark first and choose **Painted dark first**, so the grooves show light wood.
    * 3D carving (brightness becomes depth)
    * Carve out (pocket)
    * Engrave lines
@@ -48,7 +49,7 @@ The **right panel** controls the machine:
 * Connect (USB, or the built‑in simulator), with a DRO showing work and machine coordinates.
 * **Home** (`$H`), **Unlock** (`$X`) and **Reset**.
 * **Zero X / Y / Z / XY / XYZ** (`G10 L20 P1`), **Go to zero** at safe height, **Lift Z**.
-* **Probe Z** with a touch plate (`G38.2`).
+* **Probe Z** with a touch plate (`G38.2`). A **touch test** comes first: hold the plate against the bit and the bar must light up, so the bit never goes down unless the controller can sense the plate. Enter your plate's measured thickness in the same window. If probing fails, Beaver says why: plate not sensed (check the PROBE socket and clip), probe signal already on (clip touching, or `$6` set the wrong way), or firmware without probing.
 * Jogging, spindle on/off, feed and spindle overrides.
 * **Carve**: a step‑by‑step wizard. It covers connecting, clamping the material, fitting the bit, homing (optional), setting X/Y zero at the material's front‑left corner, and setting Z zero on its top surface. It then summarises the job and its safety checks, and starts. Pause and Stop are always available; Stop holds the motion first, so the work zero is kept.
 
@@ -99,11 +100,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.2.1.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.2.2.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.2.1-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.2.2-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -121,7 +122,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.2.1-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.2.2-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).

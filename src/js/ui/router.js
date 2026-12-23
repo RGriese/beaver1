@@ -21,6 +21,7 @@ const NC_FILTERS = [{ name: 'G-code for CNC (.nc)', extensions: ['nc'] }];
 const RUN_FILTERS = [{ name: 'G-code', extensions: ['nc', 'gcode', 'gc', 'ngc', 'tap', 'txt'] }, { name: 'All files', extensions: ['*'] }];
 
 const OP_INFO = {
+  photo: { title: 'Photo engraving', text: 'Sharp V-bit lines that get wider where the picture is darker. The best choice for photos and portraits.', bit: 'v30', depth: 0.6 },
   relief: { title: '3D carving', text: 'Dark areas are carved deeper — great for photos, logos with shading and lithophane-style reliefs.', bit: 'ball-3175', depth: 3 },
   pocket: { title: 'Carve out', text: 'Clears the dark areas to a flat depth, like a sign or an inlay pocket.', bit: 'flat-3175', depth: 2 },
   outline: { title: 'Engrave lines', text: 'Follows the outlines of the dark areas, like drawing with the bit.', bit: 'v60', depth: 1 },
@@ -43,7 +44,7 @@ export class RouterWorkspace {
     app.ctl.addEventListener('jobdone', e => this.onJobDone(e.detail));
     app.ctl.addEventListener('connection', () => this.refresh());
     app.ctl.addEventListener('firmware', () => this.refresh());
-    app.ctl.addEventListener('notice', e => { if (app.mode === 'router') alertDialog('Machine', e.detail.msg); });
+    app.ctl.addEventListener('notice', e => { if (app.mode === 'router') alertDialog(e.detail.reason ? 'Z probe' : 'Machine', e.detail.msg); });
     this.refresh();
   }
   get device() { return this.app.routerDevice; }
@@ -95,6 +96,11 @@ export class RouterWorkspace {
     this.thumb = h('div', { class: 'rt-thumb', title: 'Click to open a picture, or drop one here' }, h('div', { class: 'rt-drop' }, icon('image', 28), h('div', {}, 'Open a picture'), h('small', {}, 'JPG, PNG, BMP, GIF, WebP, SVG or DXF')));
     this.thumb.onclick = () => this.openPicture();
     this.srcInfo = h('div', { class: 'rt-src-info' });
+    const pb = (ic, label, fn, title) => { const b = h('button', { class: 'btn small', type: 'button', title }, icon(ic, 14), ' ' + label); b.onclick = fn; return b; };
+    this.picTools = h('div', { class: 'rt-pic-tools' },
+      pb('rotCCW', 'Rotate left', () => this.rotatePicture(-1), 'Turn the picture 90° to the left'),
+      pb('rotCW', 'Rotate right', () => this.rotatePicture(1), 'Turn the picture 90° to the right'),
+      pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
     // 4. what to carve
     this.opCards = h('div', { class: 'rt-ops' }, ...Object.entries(OP_INFO).map(([k, v]) => {
       const c = h('button', { class: 'rt-op', type: 'button', 'data-op': k, title: v.text }, h('b', {}, v.title), h('small', {}, v.text));
@@ -109,11 +115,13 @@ export class RouterWorkspace {
       { key: 'placeX', label: 'From left edge', type: 'len' },
       { key: 'placeY', label: 'From front edge', type: 'len' },
       { type: 'button', label: 'Centre on material', onClick: () => { this.centre(); } },
-      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.' },
-      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.' },
-      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' },
+      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' },
+      { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => o.op !== 'photo' },
+      { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && o.op !== 'photo' },
+      { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
+      { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
       { key: 'darkIsDeep', label: 'Dark areas are deepest', type: 'check', show: o => o.op === 'relief' },
-      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']] },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' },
       { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
@@ -124,8 +132,8 @@ export class RouterWorkspace {
       { key: 'gamma', label: 'Gamma', type: 'range', min: 0.2, max: 3, step: 0.05 },
       { key: 'smooth', label: 'Smoothing', type: 'range', min: 0, max: 4 },
       { key: 'invert', label: 'Invert (swap light and dark)', type: 'check' },
-      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => o.op !== 'relief' },
-      { key: 'traceSmooth', label: 'Outline smoothing', type: 'range', min: 0, max: 3, show: o => o.op !== 'relief' },
+      { key: 'threshold', label: 'Dark / light split', type: 'range', min: 0.05, max: 0.95, step: 0.01, show: o => o.op !== 'relief' && o.op !== 'photo' },
+      { key: 'traceSmooth', label: 'Outline smoothing', type: 'range', min: 0, max: 3, show: o => o.op !== 'relief' && o.op !== 'photo' },
     ], O, { prefs: app.prefs, onChange: () => this.changed(), live: false });
     this.forms.push(this.adjForm);
     // 7. advanced
@@ -134,12 +142,12 @@ export class RouterWorkspace {
       { key: 'scan', label: '3D carving direction', type: 'select', options: { x: 'Along X', y: 'Along Y', xy: 'X then Y (smoothest)' }, show: o => o.op === 'relief' },
       { key: 'roughStepover', label: 'Roughing overlap (%)', type: 'number', min: 5, max: 90, show: o => o.op === 'relief' },
       { key: 'leave', label: 'Leave for finishing pass', type: 'len', min: 0, show: o => o.op === 'relief' },
-      { key: 'resolution', label: '3D sample spacing', type: 'len', min: 0.05, show: o => o.op === 'relief' },
-      { key: 'direction', label: 'Cutting direction', type: 'select', options: { conventional: 'Conventional (recommended)', climb: 'Climb' }, show: o => o.op !== 'relief' && o.op !== 'outline' },
+      { key: 'resolution', label: 'Sample spacing along the lines', type: 'len', min: 0.05, show: o => o.op === 'relief' || o.op === 'photo' },
+      { key: 'direction', label: 'Cutting direction', type: 'select', options: { conventional: 'Conventional (recommended)', climb: 'Climb' }, show: o => !['relief', 'photo', 'outline'].includes(o.op) },
       { key: 'tabCount', label: 'Tabs per cut', type: 'number', int: true, min: 1, max: 20, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
       { key: 'tabWidth', label: 'Tab width', type: 'len', min: 0.5, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
       { key: 'tabHeight', label: 'Tab height', type: 'len', min: 0.2, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
-      { key: 'minArea', label: 'Ignore specks smaller than (mm²)', type: 'number', min: 0, show: o => o.op !== 'relief' },
+      { key: 'minArea', label: 'Ignore specks smaller than (mm²)', type: 'number', min: 0, show: o => o.op !== 'relief' && o.op !== 'photo' },
       { type: 'heading', label: 'Machine' },
       { key: 'safeZ', label: 'Safe height above material', type: 'len', min: 1 },
       { key: 'spinup', label: 'Spindle spin-up wait (s)', type: 'number', min: 0, max: 30 },
@@ -150,7 +158,7 @@ export class RouterWorkspace {
     this.left.replaceChildren(
       step(1, 'Material', matForm, this.matTip, this.bedMap),
       step(2, 'Bit and speeds', bitForm, this.speedCard, this.speedForm),
-      step(3, 'Picture', this.thumb, this.srcInfo),
+      step(3, 'Picture', this.thumb, this.picTools, this.srcInfo),
       step(4, 'What to carve', this.opCards),
       step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
       fold('Picture adjustments', this.adjForm),
@@ -290,12 +298,14 @@ export class RouterWorkspace {
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
     if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
     O.stepover = op === 'relief' ? 15 : 40;
+    if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
   }
   highlightOp() { this.opCards?.querySelectorAll('.rt-op').forEach(c => c.classList.toggle('on', c.dataset.op === this.O.op)); }
   effectiveCam() {
     const O = structuredClone(this.O);
     if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
+    if (O.op === 'photo') { O.depth = cam.photoMaxDepth(O); O.safePassDepth = O.passDepth; O.passDepth = O.depth; O.passCount = 1; return O; }
     // split the depth into equal passes (no deeper than the safe depth per pass, or the chosen count)
     const depth = O.op === 'relief' ? Math.max(0, Math.abs(+O.depth || 0) - (+O.leave || 0)) : Math.abs(+O.depth || 0);
     if (depth > 0) { const p = cam.passPlan({ ...O, depth }); O.safePassDepth = O.passDepth; O.passDepth = p.each; O.passCount = p.passes; }
@@ -307,7 +317,9 @@ export class RouterWorkspace {
     if (O.autoFeeds) Object.assign(O, { feed: E.feed, plunge: E.plunge, passDepth: E.safePassDepth ?? E.passDepth, rpm: E.rpm });
     const n = E.passCount || 1, each = fmtNum(E.passDepth, 2);
     this.passNote.className = 'rt-passes' + (E.passDepth > S.passDepth * 1.25 ? ' warn' : '');
-    this.passNote.textContent = O.op === 'relief'
+    this.passNote.textContent = O.op === 'photo'
+      ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
+      : O.op === 'relief'
       ? `${n > 1 ? `${n} roughing passes of ${each} mm` : 'No roughing needed'}, then one finishing pass over the surface. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
       : `${n} pass${n > 1 ? 'es' : ''} of ${each} mm each, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm in total. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : '');
     if (this.rpmIn) this.rpmIn.value = E.rpm;
@@ -359,6 +371,35 @@ export class RouterWorkspace {
     svg.append(el('text', { x: pad + Math.max(28, sw * S / 2), y: y(sh) - 4, class: 'lbl' }, `${fmtNum(O.stockW, 1)} × ${fmtNum(O.stockH, 1)} × ${fmtNum(O.thickness, 1)} mm`));
     this.bedMap.replaceChildren(svg);
   }
+  /** Turn the picture or drawing 90° (dir 1 = right, -1 = left); the design keeps its centre on the material. */
+  rotatePicture(dir) {
+    if (!this.src) { toast('Open a picture first.', 'info'); return; }
+    const O = this.O, cx = O.placeX + O.width / 2, cy = O.placeY + O.height / 2;
+    this.src = rotateSource(this.src, dir);
+    [O.width, O.height] = [O.height, O.width];
+    O.placeX = +(cx - O.width / 2).toFixed(2); O.placeY = +(cy - O.height / 2).toFixed(2);
+    this.thumb.replaceChildren(this.src.thumb);
+    this.showSrcInfo();
+    if (O.placeX < 0 || O.placeY < 0 || O.placeX + O.width > O.stockW + 0.01 || O.placeY + O.height > O.stockH + 0.01) {
+      if (O.width > O.stockW || O.height > O.stockH) this.fitToMaterial(true); else { this.clampPlacement(); this.changed(); }
+    } else this.changed();
+  }
+  /** Largest size that fits the material with a margin, keeping proportions; centred. */
+  fitToMaterial(quiet = false) {
+    if (!this.src) { toast('Open a picture first.', 'info'); return; }
+    const O = this.O, a = this.src.aspect, margin = Math.min(5, O.stockW * 0.05, O.stockH * 0.05);
+    const fit = asp => { const w = Math.min(O.stockW - 2 * margin, (O.stockH - 2 * margin) * asp); return { w, h: w / asp }; };
+    const f = fit(a), turned = fit(1 / a);
+    O.width = +f.w.toFixed(1); O.height = +f.h.toFixed(1); O.lockAspect = true;
+    O.placeX = +((O.stockW - O.width) / 2).toFixed(2); O.placeY = +((O.stockH - O.height) / 2).toFixed(2);
+    if (!quiet && turned.w * turned.h > f.w * f.h * 1.15) toast(`Tip: rotate the picture 90° and fit again to make it ${Math.round((turned.w * turned.h / (f.w * f.h) - 1) * 100)}% bigger on this material.`, 'info', 7000);
+    this.changed();
+  }
+  showSrcInfo() {
+    const src = this.src; if (!src) { this.srcInfo.textContent = ''; return; }
+    const turn = src.turns ? ` · turned ${src.turns * 90}°` : '';
+    this.srcInfo.textContent = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)`}${turn}`;
+  }
   centre() { const O = this.O; O.placeX = +((O.stockW - O.width) / 2).toFixed(2); O.placeY = +((O.stockH - O.height) / 2).toFixed(2); this.changed(); }
   clampPlacement() {
     const O = this.O;
@@ -390,7 +431,7 @@ export class RouterWorkspace {
       O.width = +w.toFixed(1); O.height = +hh.toFixed(1); O.lockAspect = true;
       O.placeX = +((O.stockW - O.width) / 2).toFixed(1); O.placeY = +((O.stockH - O.height) / 2).toFixed(1);
       this.thumb.replaceChildren(src.thumb);
-      this.srcInfo.textContent = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)`}`;
+      this.showSrcInfo();
       if (src.warnings?.length) toast(src.warnings.join(' '), 'warn', 6000);
       this.job = null; this.firstView = true;
       this.changed();
@@ -526,11 +567,51 @@ export class RouterWorkspace {
     if (on && !(await confirmDialog('Start the spindle?', 'The bit will start spinning. Keep hands and loose clothing clear, and wear eye protection.', 'Start spindle', true))) return;
     this.app.ctl.spindle(on, +this.rpmIn.value || this.O.rpm);
   }
-  async probe() {
-    const p = this.device.probe || {};
-    if (!(await confirmDialog('Probe Z with the touch plate', `1. Put the touch plate on the material under the bit.\n2. Clip the probe lead to the bit.\n3. The bit moves down slowly (up to ${p.maxTravel || 25} mm) until it touches.\n\nPlate thickness: ${p.plate ?? 15} mm (change it in Router settings).`, 'Start probing'))) return;
-    const r = await this.app.ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 });
-    if (r.ok) toast('Z zero set to the material surface. Remove the plate and the clip.', 'ok', 6000);
+  /** Touch-plate probe. A touch test comes first, so the bit never goes down unless the controller can sense the plate. */
+  probe() {
+    const app = this.app, ctl = app.ctl, D = this.device;
+    const p = D.probe = { plate: 15, maxTravel: 25, feed: 60, retract: 5, ...(D.probe || {}) };
+    const reportsPins = !/^0\./.test(ctl.fw.version || '');
+    return new Promise(resolve => {
+      let seen = false, startBtn = null;
+      const led = h('div', { class: 'probe-test' });
+      const skip = h('input', { type: 'checkbox' }); skip.checked = !reportsPins;
+      const update = () => {
+        const on = ctl.probeTouching();
+        if (on) seen = true;
+        led.className = 'probe-test' + (on ? ' on' : seen ? ' seen' : '');
+        led.textContent = on ? '● Touching: the controller senses the plate' : seen ? '✓ The probe works. Put the plate under the bit, then Start.' : '○ Not touching yet: hold the plate against the bit';
+        if (startBtn) startBtn.disabled = on || !(seen || skip.checked);
+      };
+      skip.onchange = update;
+      const plateForm = form([{ key: 'plate', label: 'Plate thickness (measure it)', type: 'len', min: 0 }], p, { prefs: app.prefs });
+      const body = h('div', { class: 'probe-dlg' },
+        h('ol', { class: 'probe-steps' },
+          h('li', {}, 'Plug the touch plate into the controller\'s PROBE socket and put the clip or magnet on the bit.'),
+          h('li', {}, h('b', {}, 'Touch test: '), 'hold the plate against the bit for a second. The bar below must light up.'),
+          h('li', {}, 'Lay the plate flat on the material, right under the bit, with the bit a few millimetres above it.')),
+        led,
+        reportsPins ? null : h('p', { class: 'muted' }, 'This controller does not report the probe signal, so Beaver cannot check the touch test.'),
+        h('label', { class: 'field check' }, skip, h('span', {}, 'Skip the touch test (I have checked the wiring)')),
+        plateForm,
+        h('p', { class: 'muted' }, `The bit then moves down slowly (${p.feed} mm/min), at most ${p.maxTravel} mm, and stops as soon as it touches the plate. Z zero is set to the top of the material.`),
+        h('p', { class: 'muted' }, 'Bar lit all the time with nothing touching? The probe input is set the wrong way round: type $6=1 in the console (or $6=0 if it was 1).'));
+      const dlg = modal({
+        title: 'Probe Z with the touch plate', width: 500, body,
+        buttons: [{ label: 'Cancel', value: false }, { label: 'Start probing', primary: true, value: 'start' }],
+        onClose: async v => {
+          ctl.removeEventListener('status', update);
+          if (v !== 'start') { resolve(null); return; }
+          app.setRouterDevice(D);
+          const r = await ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 });
+          if (r.ok) toast('Z zero set to the top of the material. Remove the plate and the clip.', 'ok', 6000);
+          resolve(r);
+        },
+      });
+      startBtn = dlg.el.querySelector('.modal-footer .primary');
+      ctl.addEventListener('status', update);
+      update();
+    });
   }
   async stop() {
     const ctl = this.app.ctl; if (!ctl.job) { ctl.softReset(); return; }
@@ -715,7 +796,7 @@ class CarveWizard {
           h('div', { class: 'row gap' }, btn('Set X/Y zero here', () => { ctl.zero('XY'); this.done.xy = true; }, 'primary'), this.done.xy ? h('span', { class: 'ok' }, '✓ X/Y zero set') : null)) },
       { key: 'z', title: 'Set Z zero on the material surface', ok: () => this.done.z,
         body: () => h('div', {}, h('p', {}, 'Use the touch plate, or lower the bit until it just pinches a sheet of paper on the material, then set Z zero.'),
-          h('div', { class: 'row gap' }, btn(`Probe with touch plate (${(d.probe || {}).plate ?? 15} mm)`, async () => { const p = d.probe || {}; const r = await ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 }); if (r.ok) this.done.z = true; }, 'primary')),
+          h('div', { class: 'row gap' }, btn('Probe with the touch plate…', async () => { const r = await ws.probe(); if (r && r.ok) this.done.z = true; }, 'primary')),
           h('p', { class: 'muted' }, 'Paper method:'), miniJog(true), pos,
           h('div', { class: 'row gap' }, btn('Set Z zero here', () => { ctl.zero('Z'); this.done.z = true; }), this.done.z ? h('span', { class: 'ok' }, '✓ Z zero set') : null)) },
       { key: 'go', title: 'Ready to carve', ok: () => true,
@@ -754,6 +835,29 @@ class CarveWizard {
 }
 
 // ---------------------------------------------------------------- sources
+/** A copy of the source turned 90° (dir 1 = clockwise as seen on screen, -1 = anticlockwise). */
+export function rotateSource(src, dir) {
+  const cw = dir > 0, out = { ...src, turns: ((src.turns || 0) + (cw ? 1 : 3)) % 4, aspect: 1 / src.aspect };
+  if (src.kind === 'image') {
+    const { w, h: H, gray } = src, g = new Float32Array(w * H);   // row 0 is the top of the picture
+    for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) g[y * H + x] = cw ? gray[(H - 1 - x) * w + y] : gray[x * w + (w - 1 - y)];
+    Object.assign(out, { gray: g, w: H, h: w, pw: src.ph, ph: src.pw });
+  } else {
+    const W = src.natW, H = src.natH;                              // Y up, origin at the lower left
+    out.polys = src.polys.map(p => ({ closed: p.closed, pts: p.pts.map(([x, y]) => cw ? [y, W - x] : [H - y, x]) }));
+    Object.assign(out, { natW: H, natH: W });
+  }
+  if (src.thumb && typeof document !== 'undefined') {
+    const t = src.thumb, tw = t.naturalWidth || t.width, th = t.naturalHeight || t.height;
+    const k = Math.min(1, 480 / Math.max(tw, th)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(th * k)); c.height = Math.max(1, Math.round(tw * k));
+    const g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2); g.rotate(cw ? Math.PI / 2 : -Math.PI / 2);
+    g.drawImage(t, -tw * k / 2, -th * k / 2, tw * k, th * k);
+    out.thumb = c;
+  }
+  return out;
+}
 function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url) { const id = 'a' + (n++); assets[id] = url; return id; } }; }
 
 async function pictureSource(name, dataURL) {

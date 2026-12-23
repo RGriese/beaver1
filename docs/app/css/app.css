@@ -251,7 +251,7 @@ body.mode-router .sb-pos { display: none; }
 .rt-op small { color: var(--fg3); font-size: 11px; line-height: 1.25; }
 .rt-op:hover { border-color: var(--accent); }
 .rt-op.on { border-color: var(--accent); background: #1f6feb33; box-shadow: inset 0 0 0 1px var(--accent); }
-.rt-op[data-op=relief] { grid-column: 1 / -1; }
+.rt-op[data-op=photo], .rt-op[data-op=relief] { grid-column: 1 / -1; }
 .rt-fold { background: var(--bg3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
 .rt-fold > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
 .rt-fold[open] > summary { margin-bottom: 6px; }
@@ -339,3 +339,12 @@ body.mode-router .sb-pos { display: none; }
 .rt-passes { font-size: 12px; color: var(--fg2); background: var(--bg2); border-radius: 6px; padding: 6px 8px; }
 .rt-passes.warn { color: var(--warn); }
 .rt-2d-note { position: absolute; left: 10px; bottom: 8px; right: 10px; font-size: 11px; color: var(--fg3); pointer-events: none; }
+
+/* touch-plate probe dialog */
+.probe-steps { margin: 0 0 10px; padding-left: 20px; }
+.probe-steps li { margin: 4px 0; }
+.probe-test { padding: 9px 12px; border-radius: 8px; background: var(--bg4); color: var(--fg2); font-weight: 600; margin: 6px 0 10px; }
+.probe-test.on { background: #d29922; color: #111; }
+.probe-test.seen { background: #1f6f3f; color: #fff; }
+.rt-pic-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 2px; }
+.rt-pic-tools .btn { flex: 1 1 auto; justify-content: center; }

@@ -87,6 +87,37 @@ test('relief from a picture: carving simulation reaches the depth and leaves the
   assert.ok(est.seconds > 60 && est.seconds < 4 * 3600, 'plausible estimate ' + est.seconds);
 });
 
+test('photo engraving: groove width follows the darkness, one safe pass', async () => {
+  // three bands across X: black, mid grey, white
+  const w = 300, h = 90, gray = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) gray[y * w + x] = x < 100 ? 0 : x < 200 ? 0.5 : 1;
+  const tool = { type: 'vbit', dia: 3.175, angle: 30, tip: 0.1 };
+  const O = job({ op: 'photo', width: 60, height: 18, tool, lineSpacing: 0.45, smooth: 0, finish: 'bare' });
+  const r = await cam.buildRouterJob({ gray, w, h }, O, device, { name: 'bands' });
+  const dmax = (0.45 - 0.1) / (2 * Math.tan(15 * Math.PI / 180));
+  assert.ok(Math.abs(r.photo.maxDepth - dmax) < 1e-9 && Math.abs(r.minZ + dmax) < 1e-9);
+  const pts = r.chains.flatMap(c => c.pts);
+  for (const p of pts) assert.ok(p[2] >= -dmax - 1e-9, 'never deeper than the full groove');
+  const at = (x0, x1) => pts.filter(p => p[0] > x0 && p[0] < x1);
+  for (const p of at(2, 18)) assert.ok(Math.abs(p[2] + dmax) < 1e-6, 'black: full-width groove, got ' + p[2]);
+  for (const p of at(42, 58)) assert.ok(p[2] > 0, 'white: the bit stays above the surface');
+  const lineYs = new Set(pts.filter(p => p[2] < 0).map(p => p[1].toFixed(3)));
+  assert.equal(lineYs.size, Math.floor(18 / 0.45 + 1e-9) + 1, 'one line every 0.45 mm');
+  const tp = checkProgram(r.gcode, O);
+  assert.ok(r.gcode.includes('(One pass: lines 0.45 mm apart'));
+  // carve it: the share of the surface that is grooved matches the darkness
+  const sim = new StockSim(cam.stockBox(O), tool, { maxCells: 4e6 }); sim.run(tp, tp.n); // 0.05 mm grid: grooves are ~0.2 mm wide
+  const cover = (x0, x1) => { let n = 0, cut = 0; for (let x = x0; x < x1; x += 0.05) for (let y = 20; y < 28; y += 0.05) { n++; if (sim.heightAt(x, y) < -0.005) cut++; } return cut / n; };
+  const black = cover(22, 38), grey = cover(42, 58), white = cover(62, 78);
+  assert.ok(black > 0.85, 'black band almost fully grooved: ' + black);
+  assert.ok(grey > 0.35 && grey < 0.65, 'mid grey about half grooved: ' + grey);
+  assert.ok(white < 0.02, 'white band untouched: ' + white);
+  // painted board: light areas are grooved instead
+  const P = await cam.buildRouterJob({ gray, w, h }, { ...O, finish: 'painted' }, device, { name: 'bands' });
+  const ptsP = P.chains.flatMap(c => c.pts);
+  assert.ok(ptsP.filter(p => p[0] > 2 && p[0] < 18).every(p => p[2] > 0) && ptsP.filter(p => p[0] > 42 && p[0] < 58).every(p => Math.abs(p[2] + dmax) < 1e-6));
+});
+
 test('pocket stays inside the dark area and steps down by the depth per pass', async () => {
   const O = job({ op: 'pocket', depth: 3, passDepth: 1, tool: { type: 'flat', dia: 3.175 }, stepover: 40 });
   const square = [{ closed: true, pts: [[10, 10], [50, 10], [50, 35], [10, 35]] }];
@@ -190,10 +221,47 @@ test('zero, jog, go to zero and Z probe on the router', async () => {
   ctl.jog(0, 0, 200, 3000); await settle(ctl);
   sim.probeAt = -500;
   const bad = await ctl.probeZ({ plate: 15, maxTravel: 5, feed: 300 });
-  assert.equal(bad.ok, false); assert.equal(ctl.state, 'Alarm'); assert.ok(notices.some(n => /did not touch/.test(n)));
+  assert.equal(bad.ok, false); assert.equal(bad.reason, 'no-contact'); assert.equal(ctl.state, 'Alarm'); assert.ok(notices.some(n => /never sensed the plate/.test(n)));
   await ctl.unlock(); await settle(ctl);
   assert.equal(sim.modal.abs, true, 'G90 restored after unlock');
   await ctl.disconnect();
+});
+
+test('Z probe works with real-board reports: 4+ axes, report after the ok, GRBL 0.9', async () => {
+  for (const opts of [{ probeAxes: 4 }, { probeAxes: 6 }, { prbAfterOk: true }, { probeAxes: 4, prbAfterOk: true }, { version: '0.9j' }]) {
+    const { ctl } = await connect({ probeAt: -30, ...opts });
+    const r = await ctl.probeZ({ plate: 12.7, maxTravel: 40, feed: 600, retract: 5 });
+    assert.ok(r.ok, JSON.stringify(opts) + ': ' + r.msg);
+    await settle(ctl);
+    assert.ok(Math.abs(ctl.wpos.z - 17.7) < 0.01, JSON.stringify(opts) + ' Z after probing: ' + ctl.wpos.z);
+    assert.ok(Math.abs(r.contactZ + 30) < 0.01, 'contact at machine Z -30');
+    await ctl.disconnect();
+  }
+});
+
+test('Z probe explains why it failed: plate not wired, already touching', async () => {
+  { // plate cable not in the PROBE socket: the bit reaches the plate but the controller never sees it
+    const { ctl } = await connect({ probeAt: -10, probeWired: false });
+    const r = await ctl.probeZ({ plate: 15, maxTravel: 20, feed: 900 });
+    assert.equal(r.ok, false); assert.equal(r.reason, 'no-contact');
+    assert.match(r.msg, /PROBE socket/);
+    await ctl.disconnect();
+  }
+  { // clip resting on the plate (or $6 inverted): refuse before moving
+    const { sim, ctl } = await connect({ probeAt: -10 });
+    sim.touch = true; await ctl.waitFor(() => ctl.probeTouching(), 2000);
+    const z0 = ctl.mpos.z;
+    const r = await ctl.probeZ({ plate: 15, maxTravel: 20, feed: 900 });
+    assert.equal(r.reason, 'already'); assert.match(r.msg, /\$6=1/);
+    assert.equal(ctl.mpos.z, z0, 'nothing moved');
+    sim.touch = false; await ctl.waitFor(() => !ctl.probeTouching(), 2000);
+    // if the signal comes on just as probing starts, GRBL raises ALARM:4
+    sim.touch = true;
+    ctl.pins = '';
+    const r2 = await ctl.probeZ({ plate: 15, maxTravel: 20, feed: 900 });
+    assert.equal(r2.reason, 'already'); assert.equal(ctl.state, 'Alarm');
+    await ctl.disconnect();
+  }
 });
 
 test('homing: works when enabled, explains when the controller has it switched off', async () => {

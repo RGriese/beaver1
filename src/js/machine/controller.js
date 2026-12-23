@@ -29,7 +29,7 @@ export const GRBL_ERRORS = {
 };
 export const GRBL_ALARMS = {
   1: 'Hard limit triggered. Position likely lost — re-home.', 2: 'Soft limit: motion target exceeds machine travel.', 3: 'Reset while in motion. Position may be lost — re-home or check origin.',
-  4: 'Probe fail.', 5: 'Probe fail.', 6: 'Homing fail: reset during homing.', 7: 'Homing fail: door opened.', 8: 'Homing fail: could not clear limit switch.', 9: 'Homing fail: limit switch not found.',
+  4: 'Probe fail: the probe signal was already on before the bit moved.', 5: 'Probe fail: the bit did not reach the plate within the search distance.', 6: 'Homing fail: reset during homing.', 7: 'Homing fail: door opened.', 8: 'Homing fail: could not clear limit switch.', 9: 'Homing fail: limit switch not found.',
 };
 
 export class Controller extends EventTarget {
@@ -168,6 +168,7 @@ export class Controller extends EventTarget {
     if ((m = /^ALARM:?\s*(.*)$/i.exec(line))) {
       const code = parseInt(m[1], 10);
       this.state = 'Alarm';
+      this.alarmSeen = isFinite(code) ? code : /probe/i.test(m[1]) ? 5 : -1;
       const msg = `ALARM ${m[1]}${GRBL_ALARMS[code] ? ' — ' + GRBL_ALARMS[code] : ''}`;
       this.log('err', msg);
       this.emit('alarm', { code, msg });
@@ -196,6 +197,11 @@ export class Controller extends EventTarget {
       this.emitStatus();
     }
     if ((m = /^\$(\d+)\s*=\s*([-\d.]+)/.exec(line))) this.fw.settings[+m[1]] = parseFloat(m[2]);
+    // probe result: any number of axes, success flag optional (GRBL 0.9), may arrive before or after the ok
+    if ((m = /^\[PRB:([^\]:]*)(?::\s*(\d))?\]/.exec(line))) {
+      const a = m[1].split(',').map(Number);
+      this.probeSeen = { z: a[2], ok: m[2] === undefined ? null : m[2] === '1' };
+    }
     const head = this.inflight[0];
     if (head && head.collect) head.collect.push(line);
     if (!(head && head.silent)) this.log('in', line);
@@ -463,26 +469,52 @@ export class Controller extends EventTarget {
    * Touch-plate probe: lower Z until the bit touches the plate, set Z so the plate top is
    * `plate` mm above Z0 (the material surface), then lift by `retract`.
    */
+  /** The probe input is on (GRBL 1.1 reports Pn:P while the bit touches the plate). */
+  probeTouching() { return /P/.test(this.pins || ''); }
   async probeZ({ plate = 0, maxTravel = 25, feed = 60, retract = 5 } = {}) {
     if (!this.canAct()) return { ok: false, msg: 'Machine is busy or not connected' };
-    if (this.fw.type !== 'grbl') return { ok: false, msg: 'Probing needs GRBL' };
+    if (this.fw.type !== 'grbl') return { ok: false, msg: 'Probing needs a GRBL controller.' };
+    const travel = Math.abs(maxTravel);
+    const fail = (reason, msg) => {
+      this.log('err', msg);
+      this.emit('notice', { level: 'warn', msg, reason });
+      return { ok: false, reason, msg };
+    };
+    const ALREADY = 'The controller says the bit is already touching the plate before it has moved (the Probe light is on), so it would not probe.\n\n'
+      + '• Make sure the clip or magnet is not touching the plate.\n'
+      + '• If the Probe light stays on with nothing touching, the probe input is set the wrong way round: type $6=1 in the console (or $6=0 if it was 1) and press Enter.';
+    if (this.probeTouching()) return fail('already', ALREADY);
+    this.probeSeen = null; this.alarmSeen = null;
     this.state = 'Probe'; this.emitStatus();
     this.restoreAbs = true;
-    await this.request('G91', 3000);
-    const r = await this.request(`G38.2 Z-${r3(Math.abs(maxTravel))} F${Math.round(feed)}`, Math.abs(maxTravel) / Math.max(1, feed) * 60000 + 15000).catch(e => ({ ok: false, error: e.message, lines: [] }));
-    const prb = (r.lines || []).map(l => /\[PRB:([-\d.]+),([-\d.]+),([-\d.]+)(?::(\d))?\]/.exec(l)).find(Boolean);
-    if (!r.ok || !prb || prb[4] === '0') {
-      if (!this.transport) return { ok: false, msg: 'Disconnected' };
-      const msg = 'Probe did not touch the plate. Check the clip is on the bit and the plate is under it, then Unlock and try again.';
-      this.emit('notice', { level: 'warn', msg });
-      return { ok: false, msg };
+    await this.request('G91', 3000).catch(() => null);
+    const r = await this.request(`G38.2 Z-${r3(travel)} F${Math.round(feed)}`, travel / Math.max(1, feed) * 60000 + 15000).catch(e => ({ ok: false, error: e.message, lines: [] }));
+    // some controllers send the [PRB:] report or the alarm just after the ok
+    await this.waitFor(() => this.probeSeen || this.alarmSeen || !this.transport, 1200);
+    if (!this.transport) return { ok: false, reason: 'disconnected', msg: 'Disconnected' };
+    const alarm = this.alarmSeen, prb = this.probeSeen;
+    const unlock = '\n\nThen click Unlock and try again.';
+    if (alarm === 4) return fail('already', ALREADY + unlock);
+    if (alarm === 5 || (prb && prb.ok === false)) return fail('no-contact',
+      `The bit went down the full search distance (${r3(travel)} mm) and the controller never sensed the plate.\n\n`
+      + 'If the bit did touch the plate, the signal is not reaching the controller:\n'
+      + '• The plate\'s cable must be plugged into the controller\'s PROBE socket.\n'
+      + '• The clip or magnet must be on the bare metal of the bit.\n'
+      + '• Test it: hold the plate against the bit. Beaver\'s Probe light must turn on.\n\n'
+      + 'If the bit stopped above the plate, start it lower or raise the search distance in Router settings.' + unlock);
+    if (alarm) return fail('alarm', `The controller stopped with an alarm during probing (ALARM ${alarm}${GRBL_ALARMS[alarm] ? ': ' + GRBL_ALARMS[alarm] : ''}).` + unlock);
+    if (!r.ok) {
+      if (r.error === 'timeout') return fail('timeout', `The controller did not finish probing within ${Math.round(travel / Math.max(1, feed) * 60 + 15)} seconds. Check the probe speed and search distance in Router settings.`);
+      const code = +(/error:(\d+)/.exec(r.error || '') || [])[1];
+      if (code === 20 || code === 3) return fail('unsupported', `This controller's firmware does not support probing (G38.2): ${r.error}. Set Z zero by hand with a sheet of paper instead.`);
+      return fail('error', `The controller refused the probe command: ${r.error || 'no reply'}.`);
     }
     await this.request(`G10 L20 P1 Z${r3(plate)}`, 3000);
     await this.request(`G0 Z${r3(Math.abs(retract))}`, 20000);
     await this.request('G90', 3000);
     this.restoreAbs = false;
-    const contactZ = +prb[3];
-    this.log('sys', `Probe touched at machine Z ${contactZ.toFixed(3)}. Z0 is now the material surface.`);
+    const contactZ = prb && isFinite(prb.z) ? prb.z : this.mpos.z;
+    this.log('sys', `Probe touched at machine Z ${contactZ.toFixed(3)}. Z0 is now the material surface (plate ${r3(plate)} mm).`);
     return { ok: true, contactZ };
   }
   /** Spindle on at rpm (mapped to the controller's S range), or off. */

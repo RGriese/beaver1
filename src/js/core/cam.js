@@ -141,6 +141,7 @@ export function checkCutting(O, device = {}) {
 }
 
 export const OPERATIONS = {
+  photo: 'Photo engraving (V-bit lines, wider where darker)',
   relief: '3D relief carving (grey levels → depth)',
   pocket: 'Pocket (clear the dark areas)',
   outline: 'Engrave outlines (on the line)',
@@ -161,6 +162,8 @@ export function defaultCam() {
     // image preparation
     brightness: 0, contrast: 0, gamma: 1, invert: false, smooth: 1,
     darkIsDeep: true,                   // relief: black = deepest
+    lineSpacing: 0.45,                  // photo engraving: distance between the lines (mm)
+    finish: 'bare',                     // photo engraving: bare (grooves look dark) | painted (dark paint, grooves show light wood)
     threshold: 0.5, traceSmooth: 1, minArea: 1, // vector ops from a picture
     // tool
     tool: { type: 'ball', dia: 3.175, angle: 30, tip: 0.1, flutes: 2 },
@@ -475,6 +478,62 @@ export async function reliefToolpath(src, O, onProgress) {
   return { chains, warnings, surface: S, minZ };
 }
 
+// ---------------------------------------------------------------- photo engraving
+// Parallel lines engraved with a V-bit. Each groove is as wide as the picture is dark at that spot,
+// so neighbouring grooves just meet in black areas and vanish in white ones: the share of the surface
+// that is grooved matches the darkness, like the dots of a printed photo. On bare wood the grooves read
+// as dark (shadow); on a board painted dark first, they show light wood, so the picture is inverted.
+export function photoSpacing(O) { return Math.min(3, Math.max(0.15, +O.lineSpacing || 0.45)); }
+/** Depth that gives a groove of width w (mm) with this bit. */
+export function grooveDepth(tool, w) {
+  if (w <= 0) return 0;
+  if (tool.type === 'vbit') {
+    const t = Math.tan(Math.max(1, Math.min(179, +tool.angle || 30)) / 2 * Math.PI / 180), tip = Math.max(0, +tool.tip || 0);
+    return Math.max(0, w - tip) / (2 * t);
+  }
+  const R = Math.max(0.05, (+tool.dia || 3.175) / 2);
+  if (tool.type === 'ball') { const hw = Math.min(R, w / 2); return R - Math.sqrt(R * R - hw * hw); }
+  return null; // a flat end mill cuts the same width at any depth
+}
+export function photoMaxDepth(O) {
+  const d = grooveDepth(O.tool, photoSpacing(O));
+  return d === null ? Math.min(1, Math.abs(+O.depth || 0.5)) : d;
+}
+export async function photoToolpath(src, O, onProgress) {
+  const W = +O.width, H = +O.height, warnings = [];
+  const sp = photoSpacing(O);
+  const res = Math.min(sp / 2, Math.max(0.05, +O.resolution || 0.2));
+  const cols = Math.max(2, Math.round(W / res) + 1), lines = Math.max(1, Math.floor(H / sp + 1e-9) + 1);
+  const dx = W / (cols - 1), y0 = (H - (lines - 1) * sp) / 2; // centre the lines on the design
+  // one grey value per line sample: each line averages the strip of picture it covers
+  const g = src.polys ? rasterizePolys(src.polys, W, H, cols, lines) : prepareGray({ ...src }, cols, lines, O);
+  const dmax = photoMaxDepth(O);
+  const flat = grooveDepth(O.tool, 1) === null;
+  if (O.tool.type !== 'vbit') warnings.push(flat ? 'Photo engraving needs a V-bit (30° is best): a flat end mill cuts the same width everywhere, so it can only vary the depth.' : 'Photo engraving is sharpest with a 30° V-bit; a ball nose works but shows less detail.');
+  const lift = 0.3;                   // white areas: the bit lifts just clear of the surface
+  const zFor = v => {
+    const k = O.finish === 'painted' ? v : 1 - v; // share of the surface to groove
+    if (k < 0.03) return lift;
+    const d = flat ? k * dmax : grooveDepth(O.tool, k * sp);
+    return -Math.max(0.02, Math.min(dmax, d));
+  };
+  const pts = [];
+  for (let li = 0; li < lines; li++) {
+    const row = lines - 1 - li;       // image row 0 is the top; line 0 is the front (lowest Y)
+    const y = y0 + li * sp, fwd = li % 2 === 0, line = [];
+    for (let k = 0; k < cols; k++) {
+      const i = fwd ? k : cols - 1 - k;
+      line.push([i * dx, y, zFor(g[row * cols + i])]);
+    }
+    if (li > 0) { const e = line[0]; pts.push([e[0], e[1], Math.max(lift, e[2])]); } // step to the next line just above the surface
+    pts.push(...rdp3(line, 0.008));
+    if (li % 40 === 0) { onProgress && onProgress(li / lines, 'Engraving lines…'); await tick(); }
+  }
+  const surfaceY = l => y0 + l * sp;
+  if (O.finish === 'painted') warnings.push('Painted board: paint or stain the surface dark and let it dry before engraving. The grooves show light wood.');
+  return { chains: [{ pts, approach: 1, finishing: true }], warnings, minZ: -dmax, photo: { lines, spacing: sp, maxDepth: dmax, firstY: surfaceY(0) } };
+}
+
 function sampleZc(S, x, y) {
   const i = Math.max(0, Math.min(S.cols - 1, Math.round(x / S.dx))), j = Math.max(0, Math.min(S.rows - 1, Math.round(y / S.dy)));
   return S.Zc[j * S.cols + i];
@@ -695,7 +754,8 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   L.push(`(Tool: ${ascii(toolLabel(O.tool))})`);
   if (O.material && MATERIALS[O.material]) L.push(`(Material: ${ascii(MATERIALS[O.material].name)}, ${fmt(+O.stockW || O.width)} x ${fmt(+O.stockH || O.height)} x ${fmt(+O.thickness || 0)} mm)`);
   L.push(`(Design ${fmt(O.width)} x ${fmt(O.height)} mm, depth ${fmt(Math.abs(O.depth))} mm. Feed ${Math.round(feed)}, plunge ${Math.round(plunge)} mm/min, ${Math.round(rpm)} rpm)`);
-  L.push(O.op === 'relief' ? `(Roughing step-down ${fmt(+O.passDepth || 0)} mm, then one finishing pass)` : `(${depthLevels(O.depth, O.passDepth).length} passes, ${fmt(+O.passDepth || Math.abs(O.depth))} mm deep each)`);
+  if (O.op === 'photo') L.push(`(One pass: lines ${fmt(photoSpacing(O))} mm apart, grooves up to ${fmt(photoMaxDepth(O))} mm deep)`);
+  else L.push(O.op === 'relief' ? `(Roughing step-down ${fmt(+O.passDepth || 0)} mm, then one finishing pass)` : `(${depthLevels(O.depth, O.passDepth).length} passes, ${fmt(+O.passDepth || Math.abs(O.depth))} mm deep each)`);
   L.push(`(X0 Y0 = ${ascii(ORIGINS[O.origin] || ORIGINS.material)}. Z0 = top of material.)`);
   if (meta.estimate) L.push(`(Estimated time ${ascii(meta.estimate)})`);
   L.push('G21', 'G90', 'G17', 'G94');
@@ -737,6 +797,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
 export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
   let res;
   if (O.op === 'relief') res = await reliefToolpath(src, O, onProgress);
+  else if (O.op === 'photo') res = await photoToolpath(src, O, onProgress);
   else {
     const polys = src.polys ? src.polys : traceSource(src, O);
     onProgress && onProgress(0.5, 'Calculating toolpaths…'); await tick();
