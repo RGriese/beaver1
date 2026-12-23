@@ -1097,10 +1097,18 @@ export function adaptSpindle(text, mode) {
   }).join('\n');
 }
 
+/** Z lift and lower speed (mm/min) and the lift between cuts (mm above the material), unless the machine settings say otherwise. */
+export const ZLIFT_FEED = 300, HOP_Z = 2.5;
+
 export function routerGcode(chains, O, device = {}, meta = {}) {
   const [ox, oy] = originOffset(O);
   const safe = Math.max(0.5, +O.safeZ || 5);
   const feed = Math.max(1, +O.feed || 600), plunge = Math.max(1, +O.plunge || 150);
+  // gentle on Z: a light Z axis that is driven hard loses steps, and every step lost going up leaves the bit lower
+  // for the rest of the job. So Z never goes down faster than the plunge speed, lifts and lowers run at the
+  // lift speed (not as rapids), and between cuts the bit lifts only a little above the material.
+  const zLift = Math.max(10, +device.zLiftFeed || ZLIFT_FEED);
+  const hop = Math.min(safe, Math.max(0.5, +device.hopZ || HOP_Z));
   const maxRpm = +device.spindleMaxRpm || 12000, sMax = +device.sMax || 1000;
   const rpm = Math.max(0, +O.rpm || 0);
   const S = Math.round(Math.min(1, rpm / maxRpm) * sMax);
@@ -1119,34 +1127,50 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   const mode = spindleMode(device);
   if (mode === 'hand') L.push(`(Spindle: switch it on by hand before starting, ${Math.round(rpm)} rpm)`);
   L.push('G21', 'G90', 'G17', 'G94');
-  L.push(`G0 Z${fmt(safe)}`);
+  L.push(`G1 Z${fmt(safe)} F${Math.round(zLift)}`);
   if (rpm > 0 && mode !== 'hand') { L.push(...spindleOnLines(mode, S)); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
-  let cx = null, cy = null, cz = safe, lastF = null;
+  const r3 = v => Math.round(v * 1000) / 1000;            // as written to the file
+  let cx = null, cy = null, cz = r3(safe), lastF = zLift;
+  const zTo = (z, f) => {                                  // a Z-only move at a set speed
+    if (Math.abs(z - cz) < 1e-6) return;
+    let s = `G1 Z${fmt(z)}`; if (f !== lastF) { s += ` F${Math.round(f)}`; lastF = f; }
+    L.push(s); cz = r3(z);
+  };
   const g1 = (x, y, z) => {
-    const dxy = cx === null ? 0 : Math.hypot(x - cx, y - cy);
-    const f = z < cz - 1e-6 && cz - z > dxy ? plunge : feed;
+    const ex = cx === null || Math.abs(x - cx) > 5e-4 ? r3(x) - (cx ?? r3(x)) : 0, ey = cy === null || Math.abs(y - cy) > 5e-4 ? r3(y) - (cy ?? r3(y)) : 0;
+    const dz = Math.abs(z - cz) > 5e-4 ? r3(z) - cz : 0, len = Math.hypot(ex, ey, dz);
+    // the feed along the move, so that Z goes no faster than the plunge speed down or the lift speed up
+    let f = feed;
+    const cap = dz < -1e-6 ? plunge * len / -dz : dz > 1e-6 ? zLift * len / dz : Infinity;
+    if (cap < f) f = cap >= 20 ? Math.floor(cap / 10) * 10 : Math.max(1, Math.floor(cap));
+    // only what is written moves the machine: an axis left out stays where it was written last, so tiny steps
+    // add up and get written instead of being lost
     let s = 'G1';
-    if (cx === null || Math.abs(x - cx) > 5e-4) s += ` X${fmt(x)}`;
-    if (cy === null || Math.abs(y - cy) > 5e-4) s += ` Y${fmt(y)}`;
-    if (Math.abs(z - cz) > 5e-4) s += ` Z${fmt(z)}`;
+    const wx = cx === null || Math.abs(x - cx) > 5e-4, wy = cy === null || Math.abs(y - cy) > 5e-4, wz = Math.abs(z - cz) > 5e-4;
+    if (wx) s += ` X${fmt(x)}`;
+    if (wy) s += ` Y${fmt(y)}`;
+    if (wz) s += ` Z${fmt(z)}`;
     if (s === 'G1') return;
     if (f !== lastF) { s += ` F${Math.round(f)}`; lastF = f; }
-    L.push(s); cx = x; cy = y; cz = z;
+    L.push(s);
+    if (wx) cx = r3(x); if (wy) cy = r3(y); if (wz) cz = r3(z);
   };
   for (const ch of chains) {
     if (!ch.pts.length) continue;
     const p0 = ch.pts[0], x0 = p0[0] + ox, y0 = p0[1] + oy;
     if (!ch.continue || cx === null) {
-      if (cz < safe - 1e-6) { L.push(`G0 Z${fmt(safe)}`); cz = safe; }
-      L.push(`G0 X${fmt(x0)} Y${fmt(y0)}`); cx = x0; cy = y0;
-      const ap = Math.max(p0[2], Math.min(safe, ch.approach ?? 1));
-      if (ap < cz - 1e-6) { L.push(`G0 Z${fmt(ap)}`); cz = ap; }
-      if (p0[2] < cz - 1e-6) { let s = `G1 Z${fmt(p0[2])}`; if (lastF !== plunge) { s += ` F${Math.round(plunge)}`; lastF = plunge; } L.push(s); cz = p0[2]; }
-      else if (p0[2] > cz + 1e-6) { L.push(`G0 Z${fmt(p0[2])}`); cz = p0[2]; }
+      // first move: from the safe height; later ones: lift just clear of the material, at the lift speed
+      const up = cx === null ? safe : Math.max(hop, p0[2]);
+      if (cz < up - 1e-6) zTo(up, zLift);
+      L.push(`G0 X${fmt(x0)} Y${fmt(y0)}`); cx = r3(x0); cy = r3(y0);
+      const ap = Math.max(p0[2], Math.min(cz, ch.approach ?? 1));
+      if (ap < cz - 1e-6) zTo(ap, zLift);
+      if (p0[2] < cz - 1e-6) zTo(p0[2], plunge);
+      else if (p0[2] > cz + 1e-6) zTo(p0[2], zLift);
     } else g1(x0, y0, p0[2]);
     for (let k = 1; k < ch.pts.length; k++) g1(ch.pts[k][0] + ox, ch.pts[k][1] + oy, ch.pts[k][2]);
   }
-  L.push(`G0 Z${fmt(safe)}`);
+  if (cz < safe - 1e-6) zTo(safe, zLift);
   if (rpm > 0 && mode !== 'hand') L.push('M5');
   if (device.returnToOrigin !== false) L.push('G0 X0 Y0');
   L.push('M30');

@@ -83,13 +83,15 @@ export function parseToolpath(text) {
   const b = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
   const cut = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
   for (let i = 0; i < n; i++) {
-    const tgt = i > 0 && K[i] === 1 ? [b, cut] : [b];
+    // a feed move wholly above the material (lifting or lowering in the air), or straight up, cuts nothing
+    const cuts = i > 0 && K[i] === 1 && !(Z[i] > 1e-6 && Z[i - 1] > 1e-6) && !(Z[i] > Z[i - 1] && X[i] === X[i - 1] && Y[i] === Y[i - 1]);
+    const tgt = cuts ? [b, cut] : [b];
     for (const B of tgt) {
       if (X[i] < B.minX) B.minX = X[i]; if (X[i] > B.maxX) B.maxX = X[i];
       if (Y[i] < B.minY) B.minY = Y[i]; if (Y[i] > B.maxY) B.maxY = Y[i];
       if (Z[i] < B.minZ) B.minZ = Z[i]; if (Z[i] > B.maxZ) B.maxZ = Z[i];
     }
-    if (i > 0 && K[i] === 1) { // include the start of a feed move in the cut box
+    if (cuts) { // include the start of a feed move in the cut box
       const j = i - 1;
       if (X[j] < cut.minX) cut.minX = X[j]; if (X[j] > cut.maxX) cut.maxX = X[j];
       if (Y[j] < cut.minY) cut.minY = Y[j]; if (Y[j] > cut.maxY) cut.maxY = Y[j];

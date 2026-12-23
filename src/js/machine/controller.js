@@ -482,7 +482,11 @@ export class Controller extends EventTarget {
    */
   /** The probe input is on (GRBL 1.1 reports Pn:P while the bit touches the plate). */
   probeTouching() { return /P/.test(this.pins || ''); }
-  async probeZ({ plate = 0, maxTravel = 25, feed = 60, retract = 5 } = {}) {
+  /**
+   * checkOnly: touch the plate but keep Z zero, and report how far it has drifted. drift > 0 means the bit is
+   * that much lower than Z zero says (carving comes out deeper), drift < 0 higher.
+   */
+  async probeZ({ plate = 0, maxTravel = 25, feed = 60, retract = 5, checkOnly = false } = {}) {
     if (!this.canAct()) return { ok: false, msg: 'Machine is busy or not connected' };
     if (this.fw.type !== 'grbl') return { ok: false, msg: 'Probing needs a GRBL controller.' };
     const travel = Math.abs(maxTravel);
@@ -496,6 +500,7 @@ export class Controller extends EventTarget {
       + '• If the Probe light stays on with nothing touching, the probe input is set the wrong way round: type $6=1 in the console (or $6=0 if it was 1) and press Enter.';
     if (this.probeTouching()) return fail('already', ALREADY);
     this.probeSeen = null; this.alarmSeen = null;
+    const wcoZ = this.mpos.z - this.wpos.z;   // work offset, to turn the machine Z of the touch into work Z
     this.state = 'Probe'; this.emitStatus();
     this.restoreAbs = true;
     await this.request('G91', 3000).catch(() => null);
@@ -520,13 +525,30 @@ export class Controller extends EventTarget {
       if (code === 20 || code === 3) return fail('unsupported', `This controller's firmware does not support probing (G38.2): ${r.error}. Set Z zero by hand with a sheet of paper instead.`);
       return fail('error', `The controller refused the probe command: ${r.error || 'no reply'}.`);
     }
-    await this.request(`G10 L20 P1 Z${r3(plate)}`, 3000);
+    const contactZ = prb && isFinite(prb.z) ? prb.z : this.mpos.z;
+    if (!checkOnly) await this.request(`G10 L20 P1 Z${r3(plate)}`, 3000);
     await this.request(`G0 Z${r3(Math.abs(retract))}`, 20000);
     await this.request('G90', 3000);
     this.restoreAbs = false;
-    const contactZ = prb && isFinite(prb.z) ? prb.z : this.mpos.z;
+    if (checkOnly) {
+      const drift = contactZ - wcoZ - plate;
+      this.log('sys', `Z check: the plate top was found at Z ${r3(contactZ - wcoZ)} (it should be ${r3(plate)}): Z zero is ${Math.abs(drift) < 0.0005 ? 'exact' : `${r3(Math.abs(drift))} mm too ${drift > 0 ? 'high (the bit is lower than Z says)' : 'low (the bit is higher than Z says)'}`}.`);
+      return { ok: true, contactZ, drift, plate };
+    }
     this.log('sys', `Probe touched at machine Z ${contactZ.toFixed(3)}. Z0 is now the material surface (plate ${r3(plate)} mm).`);
     return { ok: true, contactZ };
+  }
+  /** After a Z check: set Z zero to the material surface found by the touch (the bit has not touched since). */
+  async rezeroFromCheck({ contactZ, plate }) {
+    if (!this.canAct()) return false;
+    // the controller says ok to a move as soon as it is queued: wait until Z has stopped (G4 P0) and a fresh
+    // position report has come in, so the height above the plate is exact
+    await this.request('G4 P0', 60000).catch(() => null);   // some controllers refuse G4: the Idle wait covers them
+    const seq = this.statusSeq; this.realtime('?');
+    await this.waitFor(() => this.statusSeq > seq + 1 && this.state === 'Idle', 30000);
+    await this.request(`G10 L20 P1 Z${r3(plate + (this.mpos.z - contactZ))}`, 3000);
+    this.log('sys', 'Z zero set again to the material surface found by the touch plate.');
+    return true;
   }
   /** Spindle on at rpm (mapped to the controller's S range), or off. */
   spindle(on, rpm = 10000) {

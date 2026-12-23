@@ -81,6 +81,7 @@ export const DEVICE_PRESETS = {
     width: 400, height: 400, zTravel: 60, origin: 'bl', // usable work area 400 x 400 mm
     baud: 115200, dialect: 'legacy', sMax: 1000, spindleMaxRpm: 12000, spindle: 'speed',
     rapid: 2000, maxSpeed: 2000, zRate: 600, accel: 300, zAccel: 100,
+    zLiftFeed: 300, hopZ: 2.5,   // gentle Z: lifts and lowers at 300 mm/min, 2.5 mm above the material between cuts
     homing: true, homeOnConnect: false, unlockAfterStop: true,
     transfer: 'buffered', rxBuffer: 120, statusInterval: 250,
     returnToOrigin: true,

@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.2.7.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.2.7.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.2.8.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.2.8.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.2.7.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.7-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.2.7-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.2.8.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.8-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.2.8-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -53,6 +53,8 @@ The **right panel** controls the machine:
 * **Home** (`$H`), **Unlock** (`$X`) and **Reset**.
 * **Zero X / Y / Z / XY / XYZ** (`G10 L20 P1`), **Go to zero** at safe height, **Lift Z**.
 * **Probe Z** with a touch plate (`G38.2`). A **touch test** comes first: hold the plate against the bit and the bar must light up, so the bit never goes down unless the controller can sense the plate. Enter your plate's measured thickness in the same window. If probing fails, Beaver says why: plate not sensed (check the PROBE socket and clip), probe signal already on (clip touching, or `$6` set the wrong way), or firmware without probing.
+* **Check Z** uses the touch plate to check that Z zero is still on the top of the material, without changing it. Use it after a carve, on a part that was not cut. If the machine has lost its Z position (the bit slipping in the collet, or the Z motor losing steps), Beaver says by how much the carving would come out too deep or too shallow, what usually causes it, and can set Z zero again.
+* **Exact depth:** Beaver's programs never cut deeper than the depth you set, and they are gentle on the Z axis, because a light Z axis driven hard loses steps, and every step lost on the way up leaves the bit lower for the rest of the job. Z never goes down faster than the plunge speed, lifts and lowers run at a set speed (300 mm/min) instead of full speed, and between cuts the bit lifts only 2.5 mm above the material. Both can be changed in Router settings under **Z axis**.
 * Jogging, spindle on/off, feed and spindle overrides.
 * **Carve** starts the job straight away. It only checks what the machine itself needs: that it is connected and not locked (alarm). Set X/Y zero and Z zero first. Pause and Stop are always available; Stop holds the motion first, so the work zero is kept. If the controller refuses a line of G‑code, Beaver stops and shows that line and the controller's exact reply (for example `error:20`), with what usually fixes it. Two lines that only restate the controller's defaults (`G17`, `G94`) are skipped instead. If the controller refuses the spindle command (`M3 S…`), nothing has been cut yet: Beaver offers to try plain `M3` (no speed), or to leave the spindle to its own switch, and starts the carve again. The choice is kept in **Router settings → Spindle on/off**. **Machine → Spindle test…** (also in the Spindle panel) tries `M3 S…`, then `S…` followed by `M3`, then plain `M3`, asks after each whether the spindle turns, and keeps the one that works; if none does, it offers the hand switch and a summary to copy. When it connects, Beaver uses the controller's own top spindle value (`$30`) for speeds, and warns if laser mode is on (`$32=1`), which lets a spindle turn only during cutting moves. When you switch the spindle yourself, Beaver leaves `M3`/`M5` out of the G‑code and reminds you to switch it on when you click Carve. **Machine → Step‑by‑step setup guide…** walks through connecting, zeroing and starting if you want it. `.nc`, `.tap` and `.ngc` files open in Beaver from Windows (double‑click, or right‑click → Open with → Beaver); if another program already owns `.nc`, Beaver is added to the Open with list instead of taking over.
 
@@ -103,11 +105,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.2.7.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.2.8.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.2.7-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.2.8-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -125,7 +127,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.2.7-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.2.8-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).

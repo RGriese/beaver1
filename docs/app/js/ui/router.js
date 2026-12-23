@@ -251,6 +251,7 @@ export class RouterWorkspace {
     this.zeroXYBtn = b('origin', 'Zero X Y', () => ctl.zero('XY'), 'Make the current position X0 Y0');
     this.gotoBtn = b('frame', 'Go to zero', () => ctl.goToZero({ safeZ: +this.O.safeZ || 5 }), 'Lift Z to the safe height, then move to X0 Y0');
     this.probeBtn = b('down', 'Probe Z', () => this.probe(), 'Touch plate: find the material surface automatically');
+    this.checkZBtn = b('check', 'Check Z', () => this.probe({ check: true }), 'Touch plate: check that Z zero is still on the material surface, without changing it');
     this.liftBtn = b('up', 'Lift Z', () => ctl.liftZ(+this.O.safeZ || 5), 'Raise the bit to the safe height');
     // jog
     const J = this.device.jog || { step: 10, zStep: 1, feed: 1500, zFeed: 400 };
@@ -283,7 +284,7 @@ export class RouterWorkspace {
       this.dro,
       h('div', { class: 'btn-grid three' }, this.homeBtn, this.unlockBtn, this.resetBtn),
       h('div', { class: 'btn-grid' }, this.zeroXYBtn, this.zeroAllBtn, this.gotoBtn, this.liftBtn),
-      this.probeBtn,
+      h('div', { class: 'btn-grid' }, this.probeBtn, this.checkZBtn),
       fold('Jog', h('div', {}, this.jogPad, this.stepChips), true),
       fold('Spindle', h('div', { class: 'row gap' }, h('span', {}, 'rpm'), this.rpmIn, this.spOn, this.spOff), h('button', { class: 'btn small', type: 'button', style: 'margin-top:6px', title: 'Find the command that starts your spindle', onclick: () => this.spindleTest() }, 'Spindle test…')),
       h('div', { class: 'rt-jobbox' }, this.carveBtn, h('div', { class: 'btn-grid' }, this.pauseBtn, this.stopBtn), this.progress, this.ovEl),
@@ -698,7 +699,7 @@ export class RouterWorkspace {
     this.app.ctl.spindle(on, +this.rpmIn.value || this.O.rpm);
   }
   /** Touch-plate probe. A touch test comes first, so the bit never goes down unless the controller can sense the plate. */
-  probe() {
+  probe({ check = false } = {}) {
     const app = this.app, ctl = app.ctl, D = this.device;
     const p = D.probe = { plate: 15, maxTravel: 25, feed: 60, retract: 5, ...(D.probe || {}) };
     const reportsPins = !/^0\./.test(ctl.fw.version || '');
@@ -724,23 +725,50 @@ export class RouterWorkspace {
         reportsPins ? null : h('p', { class: 'muted' }, 'This controller does not report the probe signal, so Beaver cannot check the touch test.'),
         h('label', { class: 'field check' }, skip, h('span', {}, 'Skip the touch test (I have checked the wiring)')),
         plateForm,
-        h('p', { class: 'muted' }, `The bit then moves down slowly (${p.feed} mm/min), at most ${p.maxTravel} mm, and stops as soon as it touches the plate. Z zero is set to the top of the material.`),
+        h('p', { class: 'muted' }, `The bit then moves down slowly (${p.feed} mm/min), at most ${p.maxTravel} mm, and stops as soon as it touches the plate. ` + (check
+          ? 'Z zero is not changed: Beaver tells you whether it is still on the top of the material, or how far it has moved. Use it after a carve, on a part of the material that was not cut.'
+          : 'Z zero is set to the top of the material.')),
         h('p', { class: 'muted' }, 'Bar lit all the time with nothing touching? The probe input is set the wrong way round: type $6=1 in the console (or $6=0 if it was 1).'));
       const dlg = modal({
-        title: 'Probe Z with the touch plate', width: 500, body,
-        buttons: [{ label: 'Cancel', value: false }, { label: 'Start probing', primary: true, value: 'start' }],
+        title: check ? 'Check Z zero with the touch plate' : 'Probe Z with the touch plate', width: 500, body,
+        buttons: [{ label: 'Cancel', value: false }, { label: check ? 'Check Z zero' : 'Start probing', primary: true, value: 'start' }],
         onClose: async v => {
           ctl.removeEventListener('status', update);
           if (v !== 'start') { resolve(null); return; }
           app.setRouterDevice(D);
-          const r = await ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5 });
-          if (r.ok) toast('Z zero set to the top of the material. Remove the plate and the clip.', 'ok', 6000);
+          const r = await ctl.probeZ({ plate: +p.plate || 0, maxTravel: +p.maxTravel || 25, feed: +p.feed || 60, retract: +p.retract || 5, checkOnly: check });
+          if (r.ok && check) this.showZCheck(r);
+          else if (r.ok) toast('Z zero set to the top of the material. Remove the plate and the clip.', 'ok', 6000);
           resolve(r);
         },
       });
       startBtn = dlg.el.querySelector('.modal-footer .primary');
       ctl.addEventListener('status', update);
       update();
+    });
+  }
+  /** The result of a Z check: still right, or how far Z has moved and why. */
+  showZCheck(r) {
+    const d = r.drift, mm = fmtNum(Math.abs(d), 2), ok = Math.abs(d) <= 0.05;
+    const body = h('div', { class: 'probe-dlg' },
+      h('p', {}, h('b', {}, ok ? `✓ Z zero is still right (off by ${fmtNum(Math.abs(d), 3)} mm).`
+        : d > 0 ? `⚠ The bit is ${mm} mm lower than Z zero says, so carving comes out ${mm} mm too deep.`
+        : `⚠ The bit is ${mm} mm higher than Z zero says, so carving comes out ${mm} mm too shallow.`)),
+      ok ? h('p', {}, 'If a carving still came out too deep, the depths in the job are the cause: check Depth and the passes note.')
+        : h('div', {},
+          h('p', {}, 'The machine has lost its Z position since Z zero was set. Beaver\'s programs never go below the depth you set, so this comes from the machine:'),
+          h('ul', {},
+            h('li', {}, h('b', {}, 'Bit slipping in the collet: '), 'tighten the collet nut firmly. Before the next carve, draw a line on the bit right at the collet: if the line has moved after the job, the bit slid down.'),
+            h('li', {}, h('b', {}, 'Z motor losing steps: '), 'lower "Lift and lower speed" in Router settings (for example to 200 mm/min), and check the Z top speed on the controller ($112) is not set higher than the machine can manage.'),
+            h('li', {}, h('b', {}, 'Loose coupling: '), 'check the small screws that hold the Z motor to its lead screw.')),
+          h('p', { class: 'muted' }, 'Run Check Z again after a short carve to see whether it keeps moving.')));
+    modal({
+      title: 'Z check', width: 520, body,
+      buttons: ok ? [{ label: 'OK', primary: true, value: false }] : [{ label: 'Keep it as it is', value: false }, { label: 'Set Z zero again', primary: true, value: 'fix' }],
+      onClose: async v => {
+        if (v !== 'fix') return;
+        if (await this.app.ctl.rezeroFromCheck(r)) toast('Z zero set again to the top of the material. Remove the plate and the clip.', 'ok', 6000);
+      },
     });
   }
   async stop() {
@@ -815,7 +843,7 @@ export class RouterWorkspace {
     this.fwEl.textContent = conn && ctl.fw.version ? `GRBL ${ctl.fw.version}` : '';
     if (!open) { this.stateEl.textContent = 'Disconnected'; this.stateEl.className = 'state'; for (const a of 'XYZ') this['dro' + a].textContent = '—'; this.mposEl.textContent = ''; }
     const idle = conn && !job && !alarm;
-    for (const el of [this.zeroX, this.zeroY, this.zeroZ, this.zeroAllBtn, this.zeroXYBtn, this.gotoBtn, this.probeBtn, this.liftBtn, this.spOn, ...this.jogPad.querySelectorAll('button')]) el.disabled = !idle;
+    for (const el of [this.zeroX, this.zeroY, this.zeroZ, this.zeroAllBtn, this.zeroXYBtn, this.gotoBtn, this.probeBtn, this.checkZBtn, this.liftBtn, this.spOn, ...this.jogPad.querySelectorAll('button')]) el.disabled = !idle;
     this.homeBtn.disabled = !conn || job;
     this.unlockBtn.disabled = !conn || job;
     this.resetBtn.disabled = !conn;
@@ -996,6 +1024,9 @@ export class RouterWorkspace {
       { key: 'rxBuffer', label: 'Controller buffer (bytes)', type: 'number', int: true, min: 16, max: 1024 },
       { key: 'unlockAfterStop', label: 'Unlock automatically after Stop', type: 'check' },
       { key: 'returnToOrigin', label: 'Return to X0 Y0 when a job ends', type: 'check' },
+      { type: 'heading', label: 'Z axis (keeps the depth exact)' },
+      { key: 'zLiftFeed', label: 'Lift and lower speed', type: 'speed', min: 10, help: 'Every Z move between cuts runs at this speed instead of full speed, so the Z motor does not slip and leave the bit deeper.' },
+      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut. The safe height is used at the start and the end.' },
       { type: 'heading', label: 'Speeds (for time estimates)' },
       { key: 'rapid', label: 'X/Y top speed', type: 'speed', min: 1 },
       { key: 'zRate', label: 'Z top speed', type: 'speed', min: 1 },

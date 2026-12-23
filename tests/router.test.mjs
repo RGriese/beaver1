@@ -38,8 +38,17 @@ function checkProgram(gcode, O) {
   for (let i = 1; i < tp.n; i++) {
     if (tp.kind[i] !== 0) continue;
     const xy = Math.hypot(tp.x[i] - tp.x[i - 1], tp.y[i] - tp.y[i - 1]);
-    if (xy > 1e-6) assert.ok(tp.z[i - 1] >= O.safeZ - 1e-6 && tp.z[i] >= O.safeZ - 1e-6, `rapid XY move below safe Z at point ${i}`);
-    else assert.ok(tp.z[i] >= -1e-6, 'rapids never go into the material');
+    const lift = Math.min(O.safeZ, cam.HOP_Z);
+    if (xy > 1e-6) assert.ok(tp.z[i - 1] >= lift - 1e-6 && tp.z[i] >= lift - 1e-6, `rapid XY move below the lift height at point ${i}`);
+    else assert.ok(false, `Z moves are not rapids (point ${i}): ${tp.z[i - 1]} → ${tp.z[i]}`);
+  }
+  // gentle on Z: never down faster than the plunge speed, never up faster than the lift speed
+  for (let i = 1; i < tp.n; i++) {
+    if (tp.kind[i] === 0) continue;
+    const dz = tp.z[i] - tp.z[i - 1], len = Math.hypot(tp.x[i] - tp.x[i - 1], tp.y[i] - tp.y[i - 1], dz);
+    if (Math.abs(dz) < 1e-6) continue;
+    const vz = tp.feed[i] * Math.abs(dz) / len, inAir = tp.z[i] >= -1e-6;   // lowering above the material may use the lift speed
+    assert.ok(vz <= (dz < 0 && !inAir ? +O.plunge : cam.ZLIFT_FEED) + 0.5, `Z ${dz < 0 ? 'down' : 'up'} at ${Math.round(vz)} mm/min at point ${i}`);
   }
   return tp;
 }
@@ -494,4 +503,40 @@ test('300 dpi: pictures are traced and carved at 0.085 mm or finer, and Sharpen 
   const sharp = cam.prepareGray({ gray: edge, w: 100, h: 10 }, 100, 10, { width: 10, sharpen: 60 });
   assert.ok(sharp[5 * 100 + 48] < plain[5 * 100 + 48] - 0.05 && sharp[5 * 100 + 51] > plain[5 * 100 + 51] + 0.05, 'edge contrast up');
   assert.ok(Math.abs(sharp[5 * 100 + 10] - plain[5 * 100 + 10]) < 1e-6, 'flat areas unchanged');
+});
+
+test('Check Z: finds how far Z zero has moved without changing it, and can set it again', async () => {
+  for (const opts of [{}, { version: '0.9j' }]) {
+    const { ctl } = await connect({ probeAt: -30, ...opts });
+    ctl.jog(50, 40, -10, 3000); await settle(ctl);
+    assert.ok((await ctl.probeZ({ plate: 15, maxTravel: 30, feed: 300, retract: 5 })).ok);
+    await settle(ctl);
+    const ok = await ctl.probeZ({ plate: 15, maxTravel: 30, feed: 300, retract: 5, checkOnly: true });
+    await settle(ctl);
+    assert.ok(ok.ok && Math.abs(ok.drift) < 0.01, `no drift yet: ${ok.drift}`);
+    // the machine "loses" 0.3 mm: Z zero now sits 0.3 mm below the surface, so the bit would cut 0.3 mm too deep
+    await ctl.sendLine(`G10 L20 P1 Z${(ctl.wpos.z + 0.3).toFixed(3)}`); await settle(ctl);
+    const zBefore = ctl.wpos.z;
+    const r = await ctl.probeZ({ plate: 15, maxTravel: 30, feed: 300, retract: 5, checkOnly: true });
+    await settle(ctl);
+    assert.ok(r.ok, r.msg);
+    assert.ok(Math.abs(r.drift - 0.3) < 0.01, `drift 0.3 mm found: ${r.drift}`);
+    assert.ok(Math.abs(ctl.wpos.z - zBefore) < 0.01, 'the check leaves Z zero as it was');
+    ctl.jog(5, 0, 2, 3000); await settle(ctl);                     // moving after the check does not matter
+    assert.ok(await ctl.rezeroFromCheck(r)); await settle(ctl);
+    const again = await ctl.probeZ({ plate: 15, maxTravel: 30, feed: 300, retract: 5, checkOnly: true });
+    assert.ok(Math.abs(again.drift) < 0.01, `set again: ${again.drift}`);
+    await ctl.disconnect();
+  }
+});
+
+test('gentle on Z: lifts at the lift speed to just above the material, never a fast Z move', async () => {
+  const O = job({ op: 'outline', depth: 1, passDepth: 0.5, tool: { type: 'vbit', dia: 1.7, angle: 60, tip: 0 }, plunge: 150 });
+  const dots = [0, 10, 20].map(x => ({ closed: true, pts: [[5 + x, 5], [8 + x, 5], [8 + x, 8], [5 + x, 8]] }));
+  const r = await cam.buildRouterJob({ polys: dots }, O, { ...device, zLiftFeed: 250, hopZ: 2 }, { name: 'z' });
+  const code = r.gcode.split('\n').filter(l => !l.startsWith('('));
+  assert.ok(!code.some(l => /^G0\b.*Z/.test(l)), 'no rapid Z moves');
+  const lifts = code.filter(l => /^G1 Z2(\.0+)?( F250)?$/.test(l));
+  assert.equal(lifts.length, 2, 'two lifts between the three squares, to 2 mm');
+  assert.ok(code.includes(`G1 Z${O.safeZ} F250`), 'the safe height at the start, at the lift speed');
 });
