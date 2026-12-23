@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Beaver: laser and CNC router software for the AtomStack C4 Pro</title>
+<meta name="description" content="Free Windows and Mac app for the AtomStack C4 Pro: turn any picture into .nc G-code, preview the cut path in 3D, and control the machine.">
+<link rel="icon" href="icon.png">
+<style>
+  :root { --bg: #14171c; --panel: #1d2128; --line: #2c323c; --fg: #e9ecf1; --fg2: #aab2bf; --accent: #3b82f6; --accent2: #2563eb; --wood: #d39b5c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  a { color: #8ab4ff; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
+  header { padding: 56px 0 28px; text-align: center; }
+  header img { width: 112px; height: 112px; }
+  h1 { font-size: 44px; line-height: 1.1; margin: 14px 0 8px; letter-spacing: -0.02em; }
+  .lead { font-size: 19px; color: var(--fg2); max-width: 680px; margin: 0 auto; }
+  .version { margin-top: 10px; color: var(--fg2); font-size: 14px; }
+  .downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 34px auto 10px; max-width: 760px; }
+  .dl { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 22px 18px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); color: var(--fg); text-decoration: none; transition: transform .12s, border-color .12s; }
+  .dl:hover { transform: translateY(-2px); border-color: #4b5563; }
+  .dl.primary { background: var(--accent); border-color: var(--accent); }
+  .dl.primary:hover { background: var(--accent2); }
+  .dl svg { width: 34px; height: 34px; margin-bottom: 4px; }
+  .dl b { font-size: 21px; }
+  .dl span { font-size: 14px; opacity: .85; }
+  .more { text-align: center; font-size: 14px; color: var(--fg2); }
+  .shot { margin: 40px auto 8px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+  .shot img { display: block; width: 100%; height: auto; }
+  h2 { font-size: 26px; margin: 56px 0 16px; }
+  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .feature { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .feature h3 { margin: 0 0 6px; font-size: 17px; }
+  .feature p { margin: 0; color: var(--fg2); font-size: 15px; }
+  .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .step { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .step h3 { margin: 0 0 8px; font-size: 18px; }
+  .step ol { margin: 0; padding-left: 20px; }
+  .step li { margin: 6px 0; }
+  .note { color: var(--fg2); font-size: 14px; margin-top: 10px; }
+  kbd { background: #2a303a; border: 1px solid #3a414d; border-radius: 4px; padding: 0 5px; font: 13px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+  code { font: 14px ui-monospace, Menlo, Consolas, monospace; background: #2a303a; padding: 1px 5px; border-radius: 4px; }
+  footer { margin: 60px 0 40px; color: var(--fg2); font-size: 13px; text-align: center; }
+  @media (max-width: 760px) { .downloads, .steps, .features { grid-template-columns: 1fr; } h1 { font-size: 34px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="icon.png" alt="">
+    <h1>Beaver</h1>
+    <p class="lead">Free software for the AtomStack C4 Pro. Turn any picture into an <code>.nc</code> G‑code file, see the cut path in 3D, and run the machine. Includes a laser engraving workspace too.</p>
+    <div class="downloads">
+      <a class="dl" id="dl-win" href="#">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg>
+        <b>Download for Windows</b><span>Windows 10 and 11 · installer</span>
+      </a>
+      <a class="dl" id="dl-mac" href="#">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="5" width="15" height="10" rx="1.5"/><path d="M2.5 18.5h19l-1.5-3.5h-16z"/></svg>
+        <b>Download for Mac</b><span>macOS 12 or newer · Intel and Apple Silicon</span>
+      </a>
+    </div>
+    <p class="more">Other options: <a id="dl-portable" href="#">portable Windows version</a> (no install, runs from a USB stick) · <a id="all-releases" href="#">all versions and release notes</a> · <a id="source" href="#">source code</a></p>
+    <p class="version" id="version"></p>
+  </header>
+
+  <div class="shot"><img src="screenshot.jpg" width="1600" height="960" alt="Beaver's CNC router screen: material settings on the left, a 3D preview of the carving in the middle, machine controls on the right"></div>
+
+  <h2>What it does</h2>
+  <div class="features">
+    <div class="feature"><h3>Picture to G‑code</h3><p>Open a photo, logo or drawing (PNG, JPG, SVG, DXF) and save a ready‑to‑run <code>.nc</code> file in the older GRBL style the C4 Pro understands.</p></div>
+    <div class="feature"><h3>3D cut preview</h3><p>See every pass on the X, Y and Z axes before you cut, with the material carved away as the job plays back.</p></div>
+    <div class="feature"><h3>Machine control</h3><p>Home, zero X/Y/Z, probe the material top, jog, then start, pause or stop the carve, all from one panel.</p></div>
+    <div class="feature"><h3>Safe starting speeds</h3><p>Pick wood, aluminium, tile, acrylic, mild steel and more. Beaver suggests feeds and speeds that protect your bit.</p></div>
+    <div class="feature"><h3>Multiple passes</h3><p>Deep cuts are split into shallow passes so the bit never goes in too deep at once.</p></div>
+    <div class="feature"><h3>Guided setup</h3><p>A step‑by‑step helper walks you through clamping, the bit, zeroing and the safety check, on the 400 × 400 mm work area.</p></div>
+  </div>
+
+  <h2>Install</h2>
+  <div class="steps">
+    <div class="step">
+      <h3>Windows</h3>
+      <ol>
+        <li>Download <b>Beaver for Windows</b> and double‑click it. Nothing needs unzipping.</li>
+        <li>If Windows says "Windows protected your PC", click <b>More info</b>, then <b>Run anyway</b>.</li>
+        <li>Follow the steps. No administrator password is needed.</li>
+      </ol>
+      <p class="note">To remove it: Settings → Apps → Beaver → Uninstall, or Help → Uninstall Beaver… in the app.</p>
+    </div>
+    <div class="step">
+      <h3>Mac</h3>
+      <ol>
+        <li>Download <b>Beaver for Mac</b> and double‑click it.</li>
+        <li>Drag <b>Beaver</b> onto <b>Applications</b>.</li>
+        <li>The first time only: open Beaver, click <b>Done</b> at the warning, then go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>. On macOS 14 and older, Control‑click Beaver and choose <b>Open</b>.</li>
+      </ol>
+      <p class="note">To remove it: drag Beaver from Applications to the Trash, or use Help → Uninstall Beaver… in the app.</p>
+    </div>
+  </div>
+  <p class="note">Windows and macOS show a warning the first time because Beaver isn't signed with a paid publisher certificate. Connect the C4 Pro by USB, click <b>Connect</b> and pick its port; try the built‑in <b>Simulator</b> first if you like. Always test on scrap material and never leave a running machine unattended.</p>
+
+  <footer>Beaver is free, independent software. It isn't affiliated with AtomStack or LightBurn Software.</footer>
+</div>
+<script>
+  // Works for any GitHub owner: the page lives at https://<owner>.github.io/<repo>/
+  const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : 'OWNER';
+  const repo = location.hostname.endsWith('.github.io') ? (location.pathname.split('/')[1] || 'beaver') : 'beaver';
+  const base = `https://github.com/${owner}/${repo}`;
+  // until the newest release is looked up, every button opens the Releases page
+  for (const id of ['dl-win', 'dl-mac', 'dl-portable']) document.getElementById(id).href = `${base}/releases/latest`;
+  document.getElementById('all-releases').href = `${base}/releases`;
+  document.getElementById('source').href = base;
+  // highlight the button for this visitor's computer
+  const mac = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad/i.test(navigator.userAgent);
+  document.getElementById(mac ? 'dl-mac' : 'dl-win').classList.add('primary');
+  // link each button straight to its file in the newest release, whatever the file is called
+  fetch(`https://api.github.com/repos/${owner}/${repo}/releases/latest`).then(r => r.ok ? r.json() : null).then(r => {
+    if (!r) return;
+    const files = r.assets || [];
+    const pick = test => files.find(a => test(a.name.toLowerCase()));
+    const win = pick(n => n.endsWith('.exe') && !n.includes('portable')), port = pick(n => n.endsWith('.exe') && n.includes('portable')), dmg = pick(n => n.endsWith('.dmg'));
+    if (win) document.getElementById('dl-win').href = win.browser_download_url;
+    if (port) document.getElementById('dl-portable').href = port.browser_download_url;
+    if (dmg) document.getElementById('dl-mac').href = dmg.browser_download_url;
+    if (r.tag_name) document.getElementById('version').textContent = `Latest version ${r.tag_name.replace(/^v/, '')}, released ${new Date(r.published_at).toLocaleDateString()}`;
+  }).catch(() => {});
+</script>
+</body>
+</html>

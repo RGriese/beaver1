@@ -1,0 +1,258 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+{ const mod = { exports: {} }; new Function('module', 'exports', readFileSync(new URL('../src/vendor/clipper.js', import.meta.url), 'utf8'))(mod, mod.exports); globalThis.ClipperLib = mod.exports; }
+
+const cam = await import('../src/js/core/cam.js');
+const { parseToolpath, estimateToolpath } = await import('../src/js/core/gcode3d.js');
+const { StockSim } = await import('../src/js/core/stocksim.js');
+const { SimulatorTransport } = await import('../src/js/machine/simulator.js');
+const { Controller } = await import('../src/js/machine/controller.js');
+const { defaultRouterDevice } = await import('../src/js/core/settings.js');
+
+const device = defaultRouterDevice();
+function discImage(w = 160, h = 120) {
+  const gray = new Float32Array(w * h).fill(1);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - w / 2, y - h / 2); if (d < h * 0.35) gray[y * w + x] = 0.1 + 0.5 * d / (h * 0.35); }
+  return { gray, w, h };
+}
+const job = (over = {}) => ({ ...cam.defaultCam(), width: 60, height: 45, placeX: 20, placeY: 15, stockW: 100, stockH: 75, ...over });
+
+/** Checks shared by every router program: structure, units, safe rapids, spindle before cutting. */
+function checkProgram(gcode, O) {
+  const lines = gcode.trim().split('\n');
+  const code = lines.filter(l => !l.startsWith('('));
+  assert.deepEqual(code.slice(0, 4), ['G21', 'G90', 'G17', 'G94']);
+  assert.equal(code.at(-1), 'M30');
+  for (const l of code) {
+    assert.ok(l.length <= 70, 'line too long for GRBL 0.9: ' + l);
+    assert.ok(!/^G[23]\b|G[23] /.test(l), 'arcs are not used');
+    assert.equal(l, l.toUpperCase());
+    assert.ok(/^(G0|G1|G4|G17|G21|G90|G94|M3|M5|M30)\b/.test(l), 'every line starts with its command word: ' + l);
+  }
+  const m3 = code.findIndex(l => l.startsWith('M3'));
+  const firstCut = code.findIndex(l => /^G1 .*Z-/.test(l));
+  assert.ok(m3 >= 0 && m3 < firstCut, 'spindle starts before the first cut');
+  assert.ok(code.indexOf('M5') > code.findLastIndex(l => /^G1/.test(l)), 'spindle stops after the last cut');
+  const tp = parseToolpath(gcode);
+  for (let i = 1; i < tp.n; i++) {
+    if (tp.kind[i] !== 0) continue;
+    const xy = Math.hypot(tp.x[i] - tp.x[i - 1], tp.y[i] - tp.y[i - 1]);
+    if (xy > 1e-6) assert.ok(tp.z[i - 1] >= O.safeZ - 1e-6 && tp.z[i] >= O.safeZ - 1e-6, `rapid XY move below safe Z at point ${i}`);
+    else assert.ok(tp.z[i] >= -1e-6, 'rapids never go into the material');
+  }
+  return tp;
+}
+
+test('relief: flat grey gives a flat floor at the right depth; program is safe', async () => {
+  const w = 40, h = 30, gray = new Float32Array(w * h).fill(0.5);
+  const O = job({ op: 'relief', depth: 4, passDepth: 1.5, tool: { type: 'flat', dia: 3.175 }, smooth: 0 });
+  const r = await cam.buildRouterJob({ gray, w, h }, O, device, { name: 'grey' });
+  const fin = r.chains.filter(c => c.finishing).flatMap(c => c.pts);
+  assert.ok(fin.length > 10);
+  for (const p of fin) assert.ok(Math.abs(p[2] + 2) < 1e-3, 'finishing at -2 mm, got ' + p[2]);
+  const tp = checkProgram(r.gcode, O);
+  assert.ok(Math.abs(tp.cutBounds.minZ + 2) < 1e-3);
+  // roughing levels never step down more than the depth per pass
+  const levels = [...new Set(r.chains.filter(c => !c.finishing).flatMap(c => c.pts.map(p => +p[2].toFixed(3))))].sort((a, b) => b - a);
+  let prev = 0; for (const z of levels) { assert.ok(prev - z <= 1.5 + 1e-6, `step-down ${prev - z}`); prev = z; }
+});
+
+test('relief: drop-cutter never cuts below the target surface (ball nose and V-bit)', async () => {
+  const src = discImage();
+  for (const tool of [{ type: 'ball', dia: 3.175 }, { type: 'vbit', dia: 6, angle: 60, tip: 0 }, { type: 'flat', dia: 2 }]) {
+    const O = job({ op: 'relief', depth: 5, passDepth: 0, tool, resolution: 0.25, smooth: 0, stepover: 20 });
+    const S = await cam.reliefSurface(src, O);
+    const prof = cam.toolProfile(tool), R = tool.dia / 2;
+    for (let j = 0; j < S.rows; j += 7) for (let i = 0; i < S.cols; i += 7) {
+      const z = S.Zc[j * S.cols + i];
+      const n = Math.ceil(R / S.dx);
+      for (let b = -n; b <= n; b++) for (let a = -n; a <= n; a++) {
+        const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= S.cols || jj >= S.rows) continue;
+        const h = prof(Math.hypot(a * S.dx, b * S.dy)); if (h === Infinity) continue;
+        assert.ok(z + h >= S.T[jj * S.cols + ii] - 1e-5, `${tool.type} gouges at ${i},${j}`);
+      }
+    }
+  }
+});
+
+test('relief from a picture: carving simulation reaches the depth and leaves the margin untouched', async () => {
+  const O = job({ op: 'relief', depth: 3, passDepth: 1, tool: { type: 'ball', dia: 3.175 } });
+  const r = await cam.buildRouterJob(discImage(), O, device, { name: 'disc' });
+  const tp = checkProgram(r.gcode, O);
+  const sim = new StockSim(cam.stockBox(O), O.tool); sim.run(tp, tp.n);
+  assert.ok(sim.minTouched < -2.5 && sim.minTouched >= -3.001, 'deepest cut ' + sim.minTouched);
+  assert.equal(sim.heightAt(5, 5), 0, 'material outside the design is not cut');
+  const est = estimateToolpath(tp, device);
+  assert.ok(est.seconds > 60 && est.seconds < 4 * 3600, 'plausible estimate ' + est.seconds);
+});
+
+test('pocket stays inside the dark area and steps down by the depth per pass', async () => {
+  const O = job({ op: 'pocket', depth: 3, passDepth: 1, tool: { type: 'flat', dia: 3.175 }, stepover: 40 });
+  const square = [{ closed: true, pts: [[10, 10], [50, 10], [50, 35], [10, 35]] }];
+  const r = await cam.buildRouterJob({ polys: square }, O, device, { name: 'sq' });
+  const tp = checkProgram(r.gcode, O);
+  const R = O.tool.dia / 2;
+  for (let i = 1; i < tp.n; i++) if (tp.kind[i] === 1 && tp.z[i] < 0) {
+    const x = tp.x[i] - O.placeX, y = tp.y[i] - O.placeY;
+    assert.ok(x >= 10 + R - 0.01 && x <= 50 - R + 0.01 && y >= 10 + R - 0.01 && y <= 35 - R + 0.01, `tool centre outside pocket ${x},${y}`);
+  }
+  const zs = [...new Set(r.chains.flatMap(c => c.pts.map(p => p[2])))].sort((a, b) => b - a);
+  assert.deepEqual(zs, [-1, -2, -3]);
+  assert.ok(Math.abs(tp.cutBounds.minX - (O.placeX + 10 + R)) < 0.02, 'pocket wall exactly one radius in');
+});
+
+test('cut-out goes outside the line, through the full depth, with tabs on the last passes', async () => {
+  const O = job({ op: 'outside', depth: 6, passDepth: 2, tool: { type: 'flat', dia: 3.175 }, tabs: true, tabCount: 4, tabHeight: 1.5, tabWidth: 4 });
+  const disc = [{ closed: true, pts: Array.from({ length: 72 }, (_, k) => [30 + 15 * Math.cos(k * Math.PI / 36), 22 + 15 * Math.sin(k * Math.PI / 36)]) }];
+  const r = await cam.buildRouterJob({ polys: disc }, O, device, { name: 'disc' });
+  checkProgram(r.gcode, O);
+  const pts = r.chains.flatMap(c => c.pts);
+  const zs = new Set(pts.map(p => +p[2].toFixed(3)));
+  assert.ok(zs.has(-6) && zs.has(-4.5), 'full depth and tab tops present: ' + [...zs]);
+  for (const p of pts) { const d = Math.hypot(p[0] - 30, p[1] - 22); assert.ok(Math.abs(d - (15 + O.tool.dia / 2)) < 0.15, 'path is one radius outside'); }
+  const atDepth = pts.filter(p => p[2] === -6).length, onTabs = pts.filter(p => Math.abs(p[2] + 4.5) < 1e-6).length;
+  assert.ok(atDepth > 0 && onTabs > 0);
+  // conventional milling with an M3 spindle: outside cuts go clockwise
+  const loop = r.chains[0].pts.slice(0, 60);
+  let a = 0; for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) a += (loop[j][0] - loop[i][0]) * (loop[j][1] + loop[i][1]);
+  assert.ok(a < 0, 'clockwise outside cut');
+});
+
+test('materials give sensible feeds and depth per pass', () => {
+  const s1 = cam.materialSettings('softwood', { type: 'flat', dia: 3.175 });
+  const s2 = cam.materialSettings('hardwood', { type: 'flat', dia: 3.175 });
+  const s3 = cam.materialSettings('softwood', { type: 'flat', dia: 1 });
+  assert.ok(s1.feed > s2.feed && s1.passDepth > s2.passDepth);
+  assert.ok(s3.passDepth < s1.passDepth && s3.feed < s1.feed);
+  for (const m of Object.keys(cam.MATERIALS)) { const s = cam.materialSettings(m, { type: 'ball', dia: 3.175 }); assert.ok(s.rpm <= 12000 && s.passDepth >= 0.01 && s.plunge < s.feed); }
+});
+
+test('suggested speeds keep the chip load safe, and unsafe bits or settings are flagged', () => {
+  const dev = { spindleMaxRpm: 12000, zRate: 600, cutFeedMax: 1500 };
+  const preset = id => cam.TOOL_PRESETS.find(t => t.id === id);
+  for (const [key, m] of Object.entries(cam.MATERIALS)) {
+    const bitId = m.needs === 'diamond' ? 'diamond' : m.needs === 'engrave' ? 'v30' : 'flat-3175';
+    for (const id of [bitId, ...(m.needs ? [] : ['ball-3175', 'flat-2', 'flat-6', 'flat-3175-1'])]) {
+      const tool = preset(id), s = cam.materialSettings(key, tool, dev);
+      const O = { ...cam.defaultCam(), material: key, tool, op: m.engraveOnly ? 'outline' : 'relief', depth: m.maxDepth || 1, feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm };
+      const bad = cam.checkCutting(O, dev).filter(c => c.level === 'warn' || c.level === 'danger');
+      assert.deepEqual(bad, [], `${key} with ${id}: ${bad.map(b => b.msg).join(' ')}`);
+      assert.ok(s.feed <= 1500 && s.rpm >= 7000 && s.rpm <= 12000 && s.plunge <= 600, `${key} ${id} within machine limits`);
+    }
+  }
+  const base = { ...cam.defaultCam(), material: 'wood', tool: preset('flat-3175'), op: 'pocket', depth: 3 };
+  const lvl = O => cam.checkCutting(O, dev).map(c => c.level);
+  assert.ok(lvl({ ...base, feed: 200, rpm: 12000, passDepth: 1, plunge: 100 }).includes('danger'), 'rubbing (far too low chip load)');
+  assert.ok(lvl({ ...base, feed: 3000, rpm: 7000, passDepth: 1, plunge: 300 }).includes('danger'), 'overload (far too high chip load)');
+  assert.ok(lvl({ ...base, feed: 1200, rpm: 7300, passDepth: 4, plunge: 300 }).includes('danger'), 'far too deep a pass');
+  // tile needs a diamond bit, steel a V-bit, and neither can be cut through
+  assert.ok(lvl({ ...base, material: 'tile', feed: 80, rpm: 12000, passDepth: 0.05, plunge: 20, depth: 0.3 }).includes('danger'));
+  assert.ok(lvl({ ...base, material: 'steel', feed: 80, rpm: 12000, passDepth: 0.05, plunge: 20, depth: 0.3 }).includes('danger'));
+  assert.ok(lvl({ ...base, material: 'steel', tool: preset('v30'), op: 'outline', feed: 80, rpm: 12000, passDepth: 0.05, plunge: 20, depth: 2 }).includes('danger'), 'steel too deep');
+  assert.equal(cam.bitSuits('tile', preset('diamond')), true);
+  assert.equal(cam.bitSuits('tile', preset('flat-3175')), false);
+  assert.equal(cam.bitSuits('wood', preset('diamond')), false);
+});
+
+test('G-code reader handles arcs, inches and relative moves', () => {
+  const tp = parseToolpath('G21 G90\nG0 X10 Y0\nG2 X0 Y-10 I-10 J0 F100\nG3 X10 Y0 R10\nG20\nG91\nG1 X1 Z-0.1');
+  const n = tp.n - 1;
+  assert.ok(Math.abs(tp.x[n] - 35.4) < 1e-9 && Math.abs(tp.z[n] + 2.54) < 1e-9);
+  for (let i = 2; i < n - 1; i++) assert.ok(Math.abs(Math.hypot(tp.x[i], tp.y[i]) - 10) < 1e-6, 'points lie on the arc');
+  assert.equal(tp.bounds.minY, -10);
+});
+
+// ---------------------------------------------------------------- machine control
+async function connect(simOpts = {}, dev = device) {
+  const sim = new SimulatorTransport({ router: true, speed: 50, ...simOpts });
+  const ctl = new Controller(() => dev);
+  await ctl.connect(sim);
+  await ctl.waitFor(() => ctl.statusSeq > 1, 2000);
+  return { sim, ctl };
+}
+const settle = ctl => ctl.waitFor(() => ctl.state === 'Idle' && !ctl.inflight.length && !ctl.queue.length, 15000).then(() => new Promise(r => setTimeout(r, 400)));
+
+test('zero, jog, go to zero and Z probe on the router', async () => {
+  const { sim, ctl } = await connect({ probeAt: -30 });
+  ctl.jog(50, 40, -10, 3000); await settle(ctl);
+  ctl.zero('XY'); await settle(ctl);
+  assert.ok(Math.abs(ctl.wpos.x) < 1e-6 && Math.abs(ctl.wpos.y) < 1e-6);
+  const r = await ctl.probeZ({ plate: 15, maxTravel: 30, feed: 300, retract: 5 });
+  assert.ok(r.ok, r.msg);
+  await settle(ctl);
+  assert.ok(Math.abs(ctl.wpos.z - 20) < 0.01, 'plate top is 15 mm above Z0, then lifted 5 mm: ' + ctl.wpos.z);
+  ctl.jog(20, 10, 0, 3000); await settle(ctl);
+  ctl.goToZero({ safeZ: 25 }); await settle(ctl);
+  assert.ok(Math.abs(ctl.wpos.x) < 1e-3 && Math.abs(ctl.wpos.y) < 1e-3 && Math.abs(ctl.wpos.z - 25) < 1e-3);
+  // probe that never touches → alarm, friendly notice, unlock restores absolute mode
+  const notices = []; ctl.addEventListener('notice', e => notices.push(e.detail.msg));
+  ctl.jog(0, 0, 200, 3000); await settle(ctl);
+  sim.probeAt = -500;
+  const bad = await ctl.probeZ({ plate: 15, maxTravel: 5, feed: 300 });
+  assert.equal(bad.ok, false); assert.equal(ctl.state, 'Alarm'); assert.ok(notices.some(n => /did not touch/.test(n)));
+  await ctl.unlock(); await settle(ctl);
+  assert.equal(sim.modal.abs, true, 'G90 restored after unlock');
+  await ctl.disconnect();
+});
+
+test('homing: works when enabled, explains when the controller has it switched off', async () => {
+  { const { ctl } = await connect({ homing: true });
+    assert.equal(ctl.fw.homingEnabled, true);
+    const r = await ctl.home(); assert.ok(r.ok); await settle(ctl);
+    assert.deepEqual([ctl.mpos.x, ctl.mpos.y, ctl.mpos.z], [0, 0, 0]);
+    await ctl.disconnect(); }
+  { const { ctl } = await connect({ homing: false });
+    const notices = []; ctl.addEventListener('notice', e => notices.push(e.detail.msg));
+    const r = await ctl.home(); assert.equal(r.ok, false);
+    assert.ok(notices.some(n => /Homing is switched off/.test(n)));
+    await ctl.disconnect(); }
+});
+
+test('router job streams to completion; stop holds then resets without losing the work zero', async () => {
+  const O = job({ op: 'pocket', depth: 2, passDepth: 1, tool: { type: 'flat', dia: 3.175 } });
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [25, 5], [25, 20], [5, 20]] }] }, O, device, { name: 'p' });
+  for (const version of ['1.1h', '0.9j']) {
+    const { sim, ctl } = await connect({ version, speed: 200 });
+    ctl.jog(100, 100, -20, 5000); await settle(ctl); ctl.zero('XYZ'); await settle(ctl);
+    const wco = { ...sim.wco };
+    const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+    ctl.startJob(r.gcode, { name: 'pocket' });
+    const info = await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 60000))]);
+    assert.ok(!info.aborted && info.errors === 0, version + ' completed');
+    await settle(ctl);
+    assert.ok(Math.abs(ctl.wpos.x) < 1e-3 && Math.abs(ctl.wpos.z - O.safeZ) < 1e-3, 'returns to X0 Y0 at safe Z');
+    assert.equal(sim.log.overflow, 0);
+    // run again and stop mid-way
+    sim.speed = 5;
+    const stopped = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+    ctl.startJob(r.gcode, { name: 'pocket' });
+    await new Promise(res => setTimeout(res, 1500));
+    ctl.stopJob();
+    const s = await stopped; assert.ok(s.aborted);
+    await new Promise(res => setTimeout(res, 2500));
+    assert.notEqual(ctl.state, 'Alarm', version + ': no alarm after a held stop');
+    assert.deepEqual(sim.wco, wco, 'work zero kept');
+    assert.equal(sim.modal.spindle, 0, 'spindle off after stop');
+    await ctl.disconnect();
+  }
+});
+
+test('multiple passes: equal step-downs, automatic or a chosen number of passes', () => {
+  assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11 }), { passes: 3, each: 1 });
+  assert.deepEqual(cam.passPlan({ depth: 3, passDepth: 1.11, passMode: 'count', passes: 6 }), { passes: 6, each: 0.5 });
+  for (const n of [1, 2, 3, 7, 12]) {
+    const p = cam.passPlan({ depth: 2.5, passMode: 'count', passes: n });
+    const lv = cam.depthLevels(2.5, p.each);
+    assert.equal(lv.length, n, `${n} passes`);
+    lv.forEach((z, k) => assert.ok(Math.abs(z + (k + 1) * 2.5 / n) < 1e-9));
+  }
+  // the G-code really steps down: a 4-pass profile cut reaches -1.5, -3, -4.5 and -6
+  const O = { ...cam.defaultCam(), op: 'outside', depth: 6, passDepth: 6 / 4, tabs: false, tool: { type: 'flat', dia: 3.175 } };
+  const square = [{ closed: true, pts: [[0, 0], [30, 0], [30, 30], [0, 30]] }];
+  const { chains } = cam.vectorToolpath(square, O);
+  const zs = [...new Set(chains.flatMap(c => c.pts.map(p => +p[2].toFixed(3))).filter(z => z < 0))].sort((a, b) => b - a);
+  assert.deepEqual(zs, [-1.5, -3, -4.5, -6]);
+  const g = cam.routerGcode(chains, O, { sMax: 1000, spindleMaxRpm: 12000 }, { name: 't' }).text;
+  assert.match(g, /\(4 passes, 1\.5 mm deep each\)/);
+});

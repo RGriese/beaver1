@@ -1,0 +1,102 @@
+{
+  "name": "beaver",
+  "productName": "Beaver",
+  "version": "0.2.1",
+  "description": "Laser and CNC router software for the AtomStack C4 Pro: image to .nc G-code, 3D toolpath preview and machine control",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "web": "node tools/serve.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "dist": "electron-builder --win nsis portable",
+    "dist:zip": "electron-builder --win zip",
+    "dist:win": "node tools/build-win.mjs",
+    "dist:mac": "node tools/build-mac.mjs"
+  },
+  "build": {
+    "appId": "app.beaver.cnc",
+    "productName": "Beaver",
+    "files": [
+      "electron/**",
+      "src/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Beaver-Setup-${version}.exe",
+      "shortcutName": "Beaver"
+    },
+    "fileAssociations": [
+      {
+        "ext": "bfp",
+        "name": "Beaver Project",
+        "description": "Beaver Project"
+      }
+    ],
+    "portable": {
+      "artifactName": "Beaver-${version}-portable.exe"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon-mac.png",
+      "category": "public.app-category.graphics-design",
+      "darkModeSupport": true,
+      "minimumSystemVersion": "12.0",
+      "extendInfo": {
+        "NSHumanReadableCopyright": "Beaver contributors"
+      }
+    },
+    "dmg": {
+      "title": "Beaver",
+      "artifactName": "Beaver-${version}-mac.dmg",
+      "window": {
+        "width": 560,
+        "height": 360
+      },
+      "contents": [
+        {
+          "x": 150,
+          "y": 175
+        },
+        {
+          "x": 410,
+          "y": 175,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.0.0"
+  },
+  "author": "Beaver"
+}

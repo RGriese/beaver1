@@ -1,2 +1,266 @@
-# beaver1
-cnc code
+# Beaver — Laser and CNC Router software for the AtomStack C4 Pro
+
+A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspaces. Switch between them with the **Laser engraver / CNC router** switch at the top right.
+
+* **CNC router**: a simple, guided workspace for the C4 Pro's 200 W spindle. It turns any picture or drawing into `.nc` G‑code, shows the cut path in 3D on the X, Y and Z axes, and controls the machine (homing, zeroing, jogging, touch‑plate probing, carving). It is described in the next section.
+* **Laser**: designs and runs laser jobs with the laser module. It also works with other GRBL‑family and Marlin machines.
+
+## Download
+
+**[Download Beaver from the Releases page](https://github.com/RGriese/beaver1/releases/latest)** and pick the file for your computer:
+
+| Computer | File |
+|---|---|
+| Windows 10 / 11 | **Beaver-Setup-0.2.1.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.1-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.2.1-portable.exe**: runs from anywhere, e.g. a USB stick |
+
+There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
+
+## CNC router mode
+
+The left panel walks through the steps from top to bottom:
+
+1. **Material**: pick it from the drop‑down. The common materials come first: **wood, aluminium, ceramic tile, acrylic and mild steel**, followed by more woods, plastics and metals. Enter the material size: **width (X), length (Y) and depth (thickness)**. These are limited to the **400 × 400 mm work area**, and a small map shows the material and design on it.
+2. **Bit and speeds**: choose the bit and its number of flutes. Beaver suggests **starting feeds and speeds that will not ruin the bit**:
+   * The feed is worked out as rpm × flutes × chip load.
+   * The chip load is kept inside the safe range for that material and bit size. Too low makes the bit rub, overheat and go dull; too high can snap it.
+   * The depth per pass is kept conservative for a light 200 W machine.
+   * If you type your own values, each one is checked and you get a ✓, ⚠ or ⛔ with advice.
+   * Tile needs a diamond engraving bit, and mild steel a carbide V‑bit. Beaver switches to the right bit, limits tile and steel to shallow engraving, and blocks unsafe combinations.
+3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it.
+4. **What to carve**: choose one of these:
+   * 3D carving (brightness becomes depth)
+   * Carve out (pocket)
+   * Engrave lines
+   * Cut out, or Cut inside (with holding tabs)
+5. **Size and depth**: set the design size and position, and the carving depth. Under **Passes**, Automatic splits the depth into equal passes no deeper than the safe depth per pass. "Choose the number of passes" sets an exact count, for example 6 passes of 0.5 mm instead of plunging 3 mm at once. 3D carving does stepped roughing passes, then one finishing pass.
+
+The **centre** shows a 3D preview:
+
+* It simulates the carved material, with the toolpath coloured by depth and rapids in red.
+* Buttons switch between **3D, Top (X/Y), Front (X/Z) and Side (Y/Z)** views, with Z exaggeration for shallow carvings.
+* Play/scrub animates the bit. A live view follows the real machine during a job.
+* **Save .nc** writes the G‑code, and **Open .nc** shows or runs any G‑code file.
+
+The **right panel** controls the machine:
+
+* Connect (USB, or the built‑in simulator), with a DRO showing work and machine coordinates.
+* **Home** (`$H`), **Unlock** (`$X`) and **Reset**.
+* **Zero X / Y / Z / XY / XYZ** (`G10 L20 P1`), **Go to zero** at safe height, **Lift Z**.
+* **Probe Z** with a touch plate (`G38.2`).
+* Jogging, spindle on/off, feed and spindle overrides.
+* **Carve**: a step‑by‑step wizard. It covers connecting, clamping the material, fitting the bit, homing (optional), setting X/Y zero at the material's front‑left corner, and setting Z zero on its top surface. It then summarises the job and its safety checks, and starts. Pause and Stop are always available; Stop holds the motion first, so the work zero is kept.
+
+The router G‑code is deliberately plain and old‑style for the C4 Pro's GRBL controller:
+
+* `G21 G90 G17 G94` header.
+* Only `G0` and `G1` moves: no arcs, canned cycles or tool changes.
+* `M3 S…` with a spin‑up dwell, and `M5` at the end.
+* Rapids only at safe height. Every descent is a `G1` plunge.
+* ASCII‑only comments, `.nc` extension.
+
+X0 Y0 is the front‑left corner of the material and Z0 is its top.
+
+Homing only works if your controller has limit switches and `$22=1`. If it doesn't, Beaver explains this and you set zero by jogging instead.
+
+Beaver covers the everyday LightBurn workflow: draw or import artwork, assign colour layers with speed, power and mode, preview the job with a time estimate, frame it, then stream it to the machine. Its G‑code generator also has a **legacy GRBL mode** that is safe for controllers in CNC‑spindle mode, such as the C4 Pro's.
+
+---
+
+## Why the "Legacy GRBL" G‑code style matters on the C4 Pro
+
+The C4 Pro is mainly a CNC router. Its controller drives a spindle, and the laser module plugs into the same PWM output. Router‑oriented GRBL builds usually run with **laser mode off (`$32=0`)**, or they are GRBL 0.9, which has no laser mode at all. In that state:
+
+* `M4` dynamic power isn't supported the way laser software expects.
+* Turning on the "spindle" with `M3 S…` keeps it on through `G0` rapid moves. Normal laser G‑code would leave **burn lines across your work between shapes**.
+
+Beaver's default **Legacy GRBL** dialect avoids this:
+
+```gcode
+M5                     ; laser off before every rapid
+G0 X10.361 Y63.949
+G1 X12.861 Y63.949 F600
+M3 S800                ; laser on only for the burn
+X25.883 Y63.949
+X28.383 Y63.949 S0     ; zero-power moves use an explicit S0
+```
+
+The included GRBL simulator checks this. It runs the same job in spindle mode and counts how often the laser is lit during a rapid:
+
+* Legacy output: zero.
+* Standard `M4` laser output: many.
+
+If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dynamic)** in *Device settings* for smoother, faster engraving. To find out which mode your controller uses, open *Device settings* → **Detect from machine**. It reads `$I`/`$$` and suggests the right style, the S‑max (`$30`) and the bed size (`$130`/`$131`).
+
+---
+
+## Download and install
+
+### Windows 10 and 11
+
+* **`Beaver-Setup-0.2.1.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+  * No administrator rights are needed.
+  * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
+  * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
+* **`Beaver-0.2.1-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+
+The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
+
+#### Uninstall on Windows
+
+Any of these removes Beaver:
+
+* **Settings → Apps → Installed apps → Beaver → Uninstall** (on Windows 10: Apps & features).
+* **Start menu → Uninstall Beaver**.
+* In the app: **Help → Uninstall Beaver…**.
+
+The uninstaller removes the program, its shortcuts and its file association. It then asks whether to delete your settings (`%APPDATA%\Beaver`) as well; choose No to keep them for a later reinstall. Add `/S` for a silent uninstall.
+
+The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beaver` if you want the settings gone too.
+
+### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
+
+**`Beaver-0.2.1-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+
+1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
+2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).
+3. Open Beaver from Applications or Launchpad.
+
+**The first time only**, macOS will warn you, because Beaver isn't notarized by Apple (that needs a paid Apple Developer account):
+
+* **macOS 15 Sequoia and newer:** the message says "Apple could not verify Beaver…". Click **Done**, then open **System Settings → Privacy & Security**. Scroll down to "Beaver was blocked…", click **Open Anyway**, and confirm with your password.
+* **macOS 12 to 14:** Control‑click (or right‑click) Beaver in Applications, choose **Open**, then click **Open**.
+
+After that it opens normally. If macOS ever says Beaver "is damaged", the download was changed on the way. Download it again, or run `xattr -cr /Applications/Beaver.app` in Terminal.
+
+The C4 Pro's USB port appears as `/dev/cu.usbserial…` or `/dev/cu.wchusbserial…`. Recent macOS versions include the driver for the CH340 USB‑serial chip. If no port appears, install the chip maker's driver.
+
+#### Uninstall on a Mac
+
+* In the app: **Help → Uninstall Beaver…**. It moves Beaver to the Trash, and can also delete your settings.
+* Or drag **Beaver** from Applications to the Trash. Settings are kept in `~/Library/Application Support/Beaver`; delete that folder too if you want them gone.
+
+### Build the downloads yourself
+
+```bash
+npm run dist:win
+```
+
+This builds the app with electron-builder and stamps Beaver's icon and version into `Beaver.exe`. It then compiles the installer from `build/installer.nsi` with NSIS, and wraps the portable `.exe`. On Linux or macOS it needs `makensis` (NSIS 3) installed, and no Wine. On Windows, `npm run dist` builds electron-builder's own installer instead.
+
+```bash
+npm run dist:mac
+```
+
+This builds `dist/Beaver-<version>-mac.dmg`. On a Mac it runs electron-builder's DMG build. On Linux it needs no Mac:
+1. It packs the Intel and Apple Silicon apps.
+2. It merges them into one universal app, using `llvm-lipo`.
+3. It ad‑hoc signs the app with [rcodesign](https://github.com/indygreg/apple-platform-rs).
+4. It builds the disk image with `mkfs.hfsplus` (package `hfsprogs`) and Mozilla's [libdmg-hfsplus](https://github.com/mozilla/libdmg-hfsplus) (`hfsplus` and `dmg`).
+
+The finished disk shows Beaver next to an Applications link, laid out by `build/dmg/DS_Store`; `tools/make-dmg-layout.py` regenerates that file. For a download that opens without the Gatekeeper warning, sign and notarize it with an Apple Developer ID (rcodesign can do both).
+
+### Run from source (for development)
+
+
+1. Install **Node.js 22 LTS or newer** from <https://nodejs.org>.
+2. Open a terminal in this folder and run:
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+### Connecting the C4 Pro
+
+1. Plug in USB and power on the machine. If no port appears (Device Manager → Ports on Windows; `ls /dev/cu.*` in Terminal on a Mac), install the USB‑serial driver supplied by AtomStack.
+2. In the **CNC router** workspace, click **Connect** in the right panel (in the laser workspace, use the **Laser** tab) and choose the port (COM… on Windows, cu.usbserial… on a Mac). The default speed is 115200 baud.
+3. AtomStack doesn't document limit switches for the C4 Pro. Beaver reads `$22` when it connects: if homing is off, skip **Home** and set zero by jogging to the corner of your material. For laser jobs, move the head to where you want the job and use **Start from: Current position**.
+4. Always **Frame** first. Use a low‑power **Material test** before burning anything valuable. Wear laser safety glasses that match the module's wavelength, and never leave a running job unattended.
+
+No hardware handy? Click **Simulator** to connect to a built‑in GRBL emulator. It matches the active device profile (GRBL 1.1 or 0.9, spindle or laser mode) and runs full jobs, including pause, resume, stop and alarms.
+
+---
+
+## Features
+
+**Design**
+* Tools: Select, Node edit, Line/polyline, Rectangle, Ellipse, Polygon/star and Text, with rulers, grid and snapping.
+* Numeric position and size with a 9‑point anchor, rotation and an aspect lock.
+* Text with 9 built‑in single‑line Hershey fonts (ideal for fast engraving) plus all installed Windows TrueType/OpenType fonts. Options: alignment, letter and line spacing, bold/italic, and weld.
+* Import SVG (paths, shapes, groups, `<use>`, transforms, embedded images, colour‑to‑layer mapping), DXF (lines, polylines with bulges, arcs, circles, ellipses, splines, blocks, units), images (PNG, JPG, BMP, GIF, WebP), and drag‑and‑drop or clipboard paste.
+* Arrange: group/ungroup, align, distribute, mirror, rotate, z‑order and centre on bed.
+* Shape tools: convert to path, close paths, break apart, weld/union, difference, intersection, offset (in, out, both), grid array and circular array.
+* Image settings: brightness, contrast, gamma, invert, enhance and a live preview. **Trace image** turns a bitmap into vector outlines.
+* Undo/redo (200 steps), autosave with crash recovery, `.bfp` project files and SVG export.
+
+**Cuts / layers**
+* 30 colour layers, each with mode **Line**, **Fill**, **Offset Fill** or **Image**.
+* Per‑layer settings: speed, max/min power, passes, Z offset and Z step per pass, air assist (M8/M9), output and show toggles.
+* Line: kerf offset and holding tabs.
+* Fill: line interval, scan angle, bidirectional, cross‑hatch, overscan, and fill‑all‑together vs. each shape separately.
+* Image: Threshold, Ordered (Bayer), Floyd–Steinberg, Jarvis, Stucki, Atkinson, Sierra, Halftone, and Grayscale with variable power.
+* Cut optimisation: inner shapes first, shortest travel, best start point and reversing open paths.
+* A materials **Library** for saving and applying layer presets, with import/export.
+
+**Laser control**
+* Web Serial connection with character‑counting streaming (or line‑by‑line sync mode).
+* Live position and state, Home (if fitted), Unlock, **Frame** (laser off or low power), **Preview**, **Start**, **Pause/Resume** and **Stop**.
+* Pausing on GRBL 1.1 switches the laser off during the hold. On GRBL 0.9 it pauses at the next safe point instead.
+* Start from: Absolute coordinates, User origin or Current position, with a 9‑point job origin and a *cut selected graphics only* option.
+* Move tab: jog pad with step sizes, Z jog, set/go/clear user origin, go to X/Y and hold‑to‑fire (disabled unless enabled in Device settings).
+* Console with command history and quick buttons (`$$`, `$I`, `$G`, `$#`, `$X`, `?`, `M5`).
+* Preview with play/scrub, travel display and time, length and size estimates from a GRBL‑style acceleration planner.
+* Save G‑code, and run an existing G‑code file.
+* **Material test** generator: a speed × power grid with labels.
+* Device profiles: AtomStack C4 Pro (laser module), Generic GRBL 1.1, GRBL 0.9 and Marlin. Settings include work area, origin corner, G‑code style, S‑max, baud, buffer size, travel speed, acceleration, return‑to‑origin, custom start/end G‑code and rotary.
+* The PC is kept from sleeping while a job runs.
+
+### Not included (compared with LightBurn)
+
+* Camera alignment and overlay
+* Print‑and‑cut
+* Variable or serial‑number text, and text on a path
+* Nesting
+* Galvo (EZCad) and Ruida/DSP controllers
+* Multi‑language UI
+
+---
+
+## Development
+
+```bash
+npm test
+```
+
+This runs the unit tests (geometry, importers, planner, G‑code, estimator, streaming against the simulator, router CAM, feeds and speeds, multiple passes, homing, zeroing and probing).
+
+```bash
+npm run web
+```
+
+This serves the UI at <http://localhost:5173> for Chrome or Edge. Web Serial works there too.
+
+```
+electron/        main process (window, file dialogs, fonts, serial-port chooser) + preload bridge
+src/index.html   app shell
+src/js/core/     geometry, document model, SVG/DXF import, text, images, fill, planner, G-code, estimator
+                 cam.js (router CAM: materials, feeds/speeds, relief/pocket/profile toolpaths, .nc output),
+                 gcode3d.js (3D G-code reader + time estimate), stocksim.js (material-removal simulation)
+src/js/machine/  serial transport, GRBL/Marlin controller + streaming (homing, zero, probing), GRBL simulator
+src/js/ui/       canvas view, actions, dialogs, panels; router.js (router workspace + Carve wizard), viewer3d.js
+src/vendor/      opentype.js, Clipper, Hershey font data, three.js (see THIRD_PARTY_NOTICES.md)
+tests/           node:test suites
+```
+
+**Testing status:** all functionality was tested against the built‑in GRBL simulator, in Chromium, and in Electron 45. It has **not yet been run on a physical C4 Pro**, laser or router:
+
+* With the laser, do the first burns at low power, Frame first, and keep a hand near the machine's power switch.
+* With the router, do the first carvings in soft wood or foam. Check zero with **Go to zero** before carving, and keep a hand near the power switch.
+* The suggested feeds and speeds are conservative starting points from general chip‑load guidance, not values measured on this machine. Listen to the cut and adjust.
+
+Beaver is an independent project. It isn't affiliated with LightBurn Software or AtomStack.
