@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.2.8.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.2.8.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.2.9.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.2.9.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.2.8.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.8-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.2.8-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.2.9.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.2.9-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.2.9-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -45,6 +45,11 @@ The left panel walks through the steps from top to bottom:
    * Carve out (pocket)
    * **Colour layers**: each colour of the picture is a layer, and you set how deep each one is cut (0 leaves it uncut). Beaver finds the main colours by itself (or choose how many under **Colours**), folds shading and blurred edges into the nearest colour, and keeps a see‑through background as its own layer. It starts lighter colours shallow and darker ones deeper. The layers are cut shallowest first: the first depth is cleared everywhere a colour goes at least that deep, then the deeper colours are taken further, each in safe passes. Parts narrower than the bit stay uncut, and Beaver says how much.
    * Cut out, or Cut inside (with holding tabs)
+   **How Beaver carves (left to right):** every carving that removes an area (3D cut, High resolution carve, V-carve, Carve out, Colour layers and Photo engraving) is cut in straight lines across the picture. It starts at the top left, and each line runs from left to right, going up and down with the highs and lows of the picture. On every pass the bit follows the whole picture, never deeper than that pass allows, and the last pass follows it exactly. Between lines the bit lifts (to **Lift between cuts**) and goes back to the left. Lines that run left to right and step towards the front cut conventionally with a clockwise spindle, so the finish is the same everywhere. Carve out and Colour layers end with one pass around the edge of each shape, so the walls are crisp. Outline trace, Cut out and Cut inside have to follow the outlines, so the shapes are cut in order from left to right, each from its leftmost point. Under **Advanced settings**:
+   * **Each line**: *Left to right every line*, or *Back and forth*, which is faster because the bit stays down and cuts every other line right to left.
+   * **Line direction**: lines along X (left to right), or along Y, which moves across the picture from left to right.
+   * **How Beaver carves**: *Follow the shapes* is the older way: V-carve, Carve out and Colour layers follow the outlines instead, which is often quicker for line art.
+   * **Detail (bit overlap)** sets how far apart the lines are for 3D cut and V-carve.
 5. **Size and depth**: set the design size and position, and the carving depth. Under **Passes**, Automatic splits the depth into equal passes no deeper than the safe depth per pass. "Choose the number of passes" sets an exact count, for example 6 passes of 0.5 mm instead of plunging 3 mm at once. 3D carving does stepped roughing passes, then one finishing pass.
 
 The **centre** shows a 3D preview:
@@ -113,11 +118,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.2.8.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.2.9.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.2.8-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.2.9-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -135,7 +140,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.2.8-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.2.9-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).

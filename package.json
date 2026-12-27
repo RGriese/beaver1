@@ -1,7 +1,7 @@
 {
   "name": "beaver",
   "productName": "Beaver",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Laser and CNC router software for the AtomStack C4 Pro: image to .nc G-code, 3D toolpath preview and machine control",
   "main": "electron/main.cjs",
   "type": "module",
@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "web": "node tools/serve.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-force-exit --test-timeout=180000 tests/*.test.mjs",
     "dist": "electron-builder --win nsis portable",
     "dist:zip": "electron-builder --win zip",
     "dist:win": "node tools/build-win.mjs",

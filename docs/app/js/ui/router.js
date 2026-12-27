@@ -174,10 +174,10 @@ export class RouterWorkspace {
       { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' && o.op !== 'layers' },
       { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => !['photo', 'layers', 'vcarve'].includes(o.op) },
       { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && !['photo', 'layers', 'vcarve'].includes(o.op) },
-      { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve', help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
+      { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve' && !cam.inLines(o), help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
-      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' ? [[8, 'Fine (slowest)'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && o.op !== 'vcarve' && !(o.op === 'relief' && o.hires) },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' || o.op === 'vcarve' ? [[5, 'Finest (slowest)'], [8, 'Fine'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && (o.op !== 'vcarve' || cam.inLines(o)) && !(o.op === 'relief' && o.hires), help: 'How far apart the lines are, as a share of the bit width. Closer lines carve finer detail but take longer.' },
       { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
@@ -196,7 +196,10 @@ export class RouterWorkspace {
     // 7. advanced
     this.advForm = form([
       { type: 'heading', label: 'Toolpaths' },
-      { key: 'scan', label: '3D carving direction', type: 'select', options: { x: 'Along X', y: 'Along Y', xy: 'X then Y (smoothest)' }, show: o => o.op === 'relief' },
+      { key: 'order', label: 'How Beaver carves', type: 'select', options: { ltr: 'Left to right, line by line', shapes: 'Follow the shapes (the older way)' }, help: 'Left to right: the bit carves straight lines across the picture, starting at the top left, going up and down with the highs and lows of the picture on every pass. Outlines and cut-outs follow the shapes, in order from left to right. Follow the shapes: V-carve, Carve out and Colour layers follow the outlines instead (often quicker for line art).' },
+      { key: 'lineDir', label: 'Each line', type: 'select', options: { oneway: 'Left to right every line', zigzag: 'Back and forth (faster)' }, show: o => cam.inLines(o) && cam.cutInLines(o), help: 'Left to right: every line is cut the same way, for an even finish; the bit lifts and goes back to the left between lines. Back and forth: the bit stays down and cuts every other line right to left.' },
+      { key: 'edgePass', label: 'Finish with one pass around the edges', type: 'check', show: o => cam.inLines(o) && (o.op === 'pocket' || o.op === 'layers'), help: 'After the lines, one pass along the edge of each shape at its depth, so the walls are crisp instead of stepped by the lines.' },
+      { key: 'scan', label: 'Line direction', type: 'select', options: { x: 'Left to right (lines along X)', y: 'Front to back (lines along Y, moving left to right)', xy: 'Both, one after the other (smoothest 3D)' }, show: o => cam.cutInLines(o) && o.op !== 'photo' },
       { key: 'roughStepover', label: 'Roughing overlap (%)', type: 'number', min: 5, max: 90, show: o => o.op === 'relief' },
       { key: 'leave', label: 'Leave for finishing pass', type: 'len', min: 0, show: o => o.op === 'relief' },
       { key: 'resolution', label: 'Sample spacing along the lines', type: 'len', min: 0.02, step: 0.01, show: o => o.op === 'relief' || o.op === 'photo', help: 'At most 0.085 mm (300 dpi).' },
@@ -209,7 +212,7 @@ export class RouterWorkspace {
       { key: 'safeZ', label: 'Safe height above material', type: 'len', min: 1 },
       { key: 'spinup', label: 'Spindle spin-up wait (s)', type: 'number', min: 0, max: 30 },
       { key: 'origin', label: 'X0 Y0 is at', type: 'select', options: cam.ORIGINS },
-    ], O, { prefs: app.prefs, onChange: () => this.changed() });
+    ], O, { prefs: app.prefs, onChange: k => { if (k === 'order' && O.op === 'vcarve') O.stepover = cam.inLines(O) ? 8 : 40; this.changed(); } });
     this.forms.push(this.advForm);
     const fold = (title, body, open = false) => { const d = h('details', { class: 'rt-fold' }, h('summary', {}, title), body); d.open = open; return d; };
     this.left.replaceChildren(
@@ -365,7 +368,7 @@ export class RouterWorkspace {
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
     if (O.tool?.type === 'vbit' && op !== 'photo') O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
     if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
-    O.stepover = op === 'relief' ? 15 : 40;
+    O.stepover = op === 'relief' ? 15 : op === 'vcarve' && cam.inLines(O) ? 8 : 40;   // V-carve in lines: close lines keep thin lines crisp
     if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
   }
@@ -531,7 +534,13 @@ export class RouterWorkspace {
     const lv = Array.from({ length: n }, (_, i) => fmtNum(Math.min(E.passDepth * (i + 1), Math.abs(+E.depth || 0) || Infinity), 2));
     const steps = (n > 6 ? [...lv.slice(0, 2), '…', ...lv.slice(-2)] : lv).join(' → ') + ' mm';
     this.passNote.className = 'rt-passes' + (E.passDepth > S.passDepth * 1.25 ? ' warn' : '');
-    this.passNote.textContent = O.op === 'vcarve'
+    const lines = cam.cutInLines(O) && O.op !== 'photo' || (O.op === 'photo' && cam.inLines(O));
+    const how = lines ? `Carved in lines across the picture, starting at the top left, ${O.lineDir === 'zigzag' ? 'back and forth' : 'each line left to right'}, going up and down with the highs and lows. `
+      : cam.inLines(O) && ['outline', 'outside', 'inside'].includes(O.op) ? 'The shapes are cut in order from left to right. ' : '';
+    this.passNote.textContent = how + (O.op === 'vcarve' && cam.inLines(O)
+      ? (O.tool.type !== 'vbit' ? 'V-carve needs a V-bit: choose one under Bit.'
+        : `Every line becomes a V-groove exactly as wide as it is in the picture, up to ${fmtNum(E.depth, 2)} mm deep where a shape is ${fmtNum(2 * (E.depth * Math.tan((+O.tool.angle || 60) * Math.PI / 360) + (+O.tool.tip || 0) / 2), 2)} mm wide or wider; wider shapes get a flat floor. ${n > 1 ? `${n} passes (${steps}), then a last pass that follows the grooves exactly.` : 'One pass.'}`)
+      : O.op === 'vcarve'
       ? (O.tool.type !== 'vbit' ? 'V-carve needs a V-bit: choose one under Bit.'
         : `The bit follows the middle of each line, up to ${fmtNum(E.depth, 2)} mm deep where a shape is ${fmtNum(2 * (E.depth * Math.tan((+O.tool.angle || 60) * Math.PI / 360) + (+O.tool.tip || 0) / 2), 2)} mm wide or wider; narrower lines become V-grooves exactly as wide as the line. Wider shapes get a flat floor. Deep parts are cut in ${E.passCount} passes of up to ${fmtNum(S.passDepth, 2)} mm.`)
       : O.op === 'layers'
@@ -542,7 +551,7 @@ export class RouterWorkspace {
       ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
       : O.op === 'relief'
       ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
-      : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : '');
+      : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : ''));
     if (this.rpmIn) this.rpmIn.value = E.rpm;
     this.matTip.textContent = '💡 ' + m.note;
     const v = (label, val, unit) => h('div', { class: 'rt-sv' }, h('small', {}, label), h('b', {}, val), unit ? h('em', {}, unit) : null);

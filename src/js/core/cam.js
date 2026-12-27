@@ -201,6 +201,9 @@ export function defaultCam() {
     roughStepover: 40,                  // % of tool diameter (relief roughing passes)
     resolution: 0.08,                   // relief / photo sample spacing (mm); never coarser than 300 dpi
     scan: 'x',                          // x | y | xy
+    order: 'ltr',                       // ltr: carved in lines across the picture, left to right | shapes: follow the shapes (older way)
+    lineDir: 'oneway',                  // oneway: every line left to right | zigzag: back and forth
+    edgePass: true,                     // carve out / colour layers in lines: one pass around the edges at the end
     direction: 'conventional',          // conventional | climb
     tabs: true, tabCount: 4, tabWidth: 4, tabHeight: 1.5,
     // feeds & speeds (AtomStack C4 Pro: 200 W, 12 000 rpm spindle)
@@ -357,6 +360,74 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 export const RELIEF_STYLES = { normal: 'Normal', emboss: 'Emboss', raised: 'Raised' };
 export const reliefStyle = O => RELIEF_STYLES[O.reliefStyle] ? O.reliefStyle : O.darkIsDeep === false ? 'emboss' : 'normal';
 
+/**
+ * How a carving is cut. ltr: in straight lines across the picture, starting at the top left, each line going left
+ * to right and following the highs and lows of the picture (outlines and cut-outs, which must follow the shapes,
+ * are cut in order from left to right). shapes: the older way, following the shapes and going back and forth.
+ */
+export const ORDERS = { ltr: 'Left to right, line by line', shapes: 'Follow the shapes' };
+export const inLines = O => O.order !== 'shapes';
+/** Carving types that are cut in lines when the order is left to right (3D carving and photo engraving always are). */
+export const LINE_OPS = ['relief', 'photo', 'vcarve', 'pocket', 'layers'];
+export const cutInLines = O => O.op === 'relief' || O.op === 'photo' || (inLines(O) && LINE_OPS.includes(O.op));
+
+/** Which grid points (i*dx, j*dy) lie inside closed outlines (even-odd), Y up. */
+function insideGrid(polys, cols, rows, dx, dy) {
+  const inside = new Uint8Array(cols * rows), edges = [], xs = [];
+  for (const p of polys) {
+    if (!p.closed || p.pts.length < 3) continue;
+    const n = p.pts.length;
+    for (let i = 0; i < n; i++) { const a = p.pts[i], b = p.pts[(i + 1) % n]; if (a[1] !== b[1]) edges.push(a[0], a[1], b[0], b[1]); }
+  }
+  for (let j = 0; j < rows; j++) {
+    const y = j * dy;
+    xs.length = 0;
+    for (let e = 0; e < edges.length; e += 4) {
+      const y0 = edges[e + 1], y1 = edges[e + 3];
+      if ((y0 > y) !== (y1 > y)) xs.push(edges[e] + (y - y0) / (y1 - y0) * (edges[e + 2] - edges[e]));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const i0 = Math.max(0, Math.ceil(xs[k] / dx - 1e-9)), i1 = Math.min(cols - 1, Math.floor(xs[k + 1] / dx + 1e-9));
+      for (let i = i0; i <= i1; i++) inside[j * cols + i] = 1;
+    }
+  }
+  return inside;
+}
+
+/**
+ * The surface a shape carving is cut to, for carving it in lines. Carve out and colour layers: each shape at its
+ * depth, flat. V-carve: V-shaped walls rising from every edge at the bit's angle, down to the depth, so the V-bit
+ * cuts each line exactly as wide as it is in the picture.
+ */
+async function shapeHeights(shapes, O, cols, rows, dx, dy, warnings) {
+  const T = new Float32Array(cols * rows);
+  if (O.op === 'vcarve') {
+    const tool = O.tool || {}, t = Math.tan(Math.max(1, Math.min(179, +tool.angle || 60)) * Math.PI / 360);
+    const cone = vbitConeDepth(tool), maxZ = Math.max(0.05, Math.min(Math.abs(+O.depth || cone), cone));
+    const reach = maxZ * t;                       // how far from an edge the walls reach the full depth
+    const polys = shapes.flatMap(s => s.polys).filter(p => p.closed && p.pts.length > 2);
+    const inside = insideGrid(polys, cols, rows, dx, dy);
+    const near = nearestEdgeIndex(polys, Math.max(0.2, reach / 2));
+    let t0 = performance.now();
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const c = j * cols + i; if (!inside[c]) continue;
+        const q = near(i * dx, j * dy, reach);
+        T[c] = -Math.min(maxZ, (q ? q.d : reach) / t);
+      }
+      if (performance.now() - t0 > 60) { t0 = performance.now(); await tick(); }
+    }
+    return T;
+  }
+  for (const { depth, polys } of [...shapes].sort((a, b) => a.depth - b.depth)) {
+    const inside = insideGrid(polys, cols, rows, dx, dy);
+    for (let c = 0; c < inside.length; c++) if (inside[c]) T[c] = -depth;
+    await tick();
+  }
+  return T;
+}
+
 export async function reliefSurface(src, O, onProgress) {
   const W = +O.width, H = +O.height, depth = Math.abs(+O.depth || 0);
   let res = Math.min(DOT, Math.max(0.02, +O.resolution || DOT));   // never coarser than 300 dpi
@@ -370,11 +441,11 @@ export async function reliefSurface(src, O, onProgress) {
   }
   // sample spacing may not match W exactly after rounding: use separate x/y spacing
   const dx = W / (cols - 1), dy = H / (rows - 1);
-  const g = src.polys ? rasterizePolys(src.polys, W, H, cols, rows) : prepareGray(src, cols, rows, O);
-  if (src.polys) for (let p = 0; p < (O.smooth | 0); p++) boxBlur(g, cols, rows);
-  const T = new Float32Array(cols * rows);
+  const T = src.shapes ? await shapeHeights(src.shapes, O, cols, rows, dx, dy, warnings) : new Float32Array(cols * rows);
+  const g = src.shapes ? null : src.polys ? rasterizePolys(src.polys, W, H, cols, rows) : prepareGray(src, cols, rows, O);
+  if (g && src.polys) for (let p = 0; p < (O.smooth | 0); p++) boxBlur(g, cols, rows);
   const style = reliefStyle(O), cut = +O.threshold || 0.5;
-  for (let j = 0; j < rows; j++) {
+  if (g) for (let j = 0; j < rows; j++) {
     const srcRow = (rows - 1 - j) * cols; // grid row j counts from the bottom (Y up)
     for (let i = 0; i < cols; i++) {
       const v = g[srcRow + i];   // 0 = black, 1 = white
@@ -382,7 +453,9 @@ export async function reliefSurface(src, O, onProgress) {
     }
   }
   const cell = Math.min(dx, dy);
-  const K = toolKernel(O.tool, cell);
+  // flat shapes in lines: the bit is checked against the grid points only, so it is taken a grid step wider; the lines
+  // then never reach past an outline, and the pass around the edge cuts the exact wall
+  const K = toolKernel(src.shapes && O.op !== 'vcarve' ? { ...O.tool, dia: +O.tool.dia + 2.9 * Math.max(dx, dy) } : O.tool, cell);
   // the lowest the tool tip may go above each grid point: worked out when first needed, since the carving
   // lines only use some of the rows (prepare() fills those first, with progress)
   const Zc = new Float32Array(cols * rows).fill(NaN);
@@ -459,6 +532,17 @@ export async function reliefToolpath(src, O, onProgress) {
   const scans = O.scan === 'xy' ? ['x', 'y'] : [O.scan === 'y' ? 'y' : 'x'];
   // finishing lines: the overlap setting, or for high resolution every grid line (no more than 0.085 mm apart, 300 dpi)
   const finishStep = dv => O.hires ? Math.max(1, Math.floor(DOT / dv + 1e-9)) : Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / dv));
+  // carve out and colour layers have flat floors: the passes cut them finished, with nothing left for a last pass
+  const flat = O.op === 'pocket' || O.op === 'layers';
+  // left to right: the lines start at the top left. Lines along X go from the back (top of the picture) to the
+  // front, lines along Y from the left to the right, and each line runs left to right (top to bottom), or back and
+  // forth. Left to right, stepping towards the front, a clockwise spindle cuts conventionally into new material.
+  const ltr = inLines(O), oneWay = ltr && O.lineDir !== 'zigzag';
+  const ordered = (s, lines) => ltr && s === 'x' ? lines.slice().reverse() : lines;
+  const fwdOf = (s, idx) => { const nat = !ltr || s === 'x'; return oneWay ? nat : (idx % 2 === 0) === nat; };
+  const roughStep = dv => flat ? finishStep(dv) : Math.max(1, Math.round((+O.roughStepover || 40) / 100 * dia / dv));
+  // over white parts between cuts the bit rides just clear of the surface, so it never scuffs the wood
+  const CLEAR = 0.2, clear = z => z >= -0.02 ? CLEAR : z;
   // line geometry helpers for a scan direction: "u" runs along the line, "v" steps between lines
   const geo = s => s === 'x'
     ? { nu: cols, nv: rows, du: dx, dv: dy, pt: (u, v, z) => P(u, v, z), z: (u, v) => at(u, v) }
@@ -470,17 +554,18 @@ export async function reliefToolpath(src, O, onProgress) {
     scans.forEach((s, si) => {
       const g = geo(s);
       for (const v of lineIndices(g.nv, finishStep(g.dv))) need[s].add(v);
-      if (si === 0) for (const v of lineIndices(g.nv, Math.max(1, Math.round((+O.roughStepover || 40) / 100 * dia / g.dv)))) need[s].add(v);
+      if (si === 0) for (const v of lineIndices(g.nv, roughStep(g.dv))) need[s].add(v);
     });
     await S.prepare([...need.x], [...need.y]);
   }
   // ---- roughing (step-down levels, material left on the surface)
   const pd = Math.abs(+O.passDepth || 0);
-  const leave = Math.max(0, +O.leave || 0);
-  if (pd > 0 && -minZ > pd + 1e-6) {
+  const leave = flat ? 0 : Math.max(0, +O.leave || 0);
+  const roughed = pd > 0 && -minZ > pd + 1e-6;
+  if (roughed) {
     const g = geo(scans[0]);
-    const vstep = Math.max(1, Math.round((+O.roughStepover || 40) / 100 * dia / g.dv));
-    const lines = lineIndices(g.nv, vstep);
+    const vstep = roughStep(g.dv);
+    const lines = ordered(scans[0], lineIndices(g.nv, vstep));
     const roughFloor = Math.min(0, minZ + leave);
     const levels = [];
     for (let k = 1; -k * pd > roughFloor + 1e-6; k++) levels.push(-k * pd);
@@ -491,7 +576,7 @@ export async function reliefToolpath(src, O, onProgress) {
       const zAt = (u, v) => Math.max(Math.min(0, g.z(u, v) + leave), lv);
       let runsInLevel = [];
       lines.forEach((v, idx) => {
-        const fwd = idx % 2 === 0;
+        const fwd = fwdOf(scans[0], idx);
         let run = null;
         const runs = [];
         for (let s = 0; s < g.nu; s++) {
@@ -513,7 +598,7 @@ export async function reliefToolpath(src, O, onProgress) {
           const a = prev.pts[prev.pts.length - 1], b = r.pts[0];
           const hop = Math.hypot(b[0] - a[0], b[1] - a[1]);
           if (hop <= Math.max(2 * dia, 3 * g.dv * vstep)) {
-            const link = linkAlong(a, b, (x, y) => Math.max(Math.min(0, sampleZc(S, x, y) + leave), lv), Math.min(dx, dy));
+            const link = linkAlong(a, b, (x, y) => clear(Math.max(Math.min(0, sampleZc(S, x, y) + leave), lv)), Math.min(dx, dy));
             chain.pts = rdp3([...link, ...r.pts], tol);
             chain.continue = true;
           }
@@ -530,13 +615,13 @@ export async function reliefToolpath(src, O, onProgress) {
   // ---- finishing: zig-zag over the compensated surface. Stretches where the bit would only skim the top
   // (white areas of a logo or cartoon) are skipped: the bit lifts and moves on quickly, so time goes into carving.
   const skim = -0.02;
-  for (const s of scans) {
+  for (const s of (flat && roughed ? [] : scans)) {
     const g = geo(s);
-    const vstep = finishStep(g.dv), lines = lineIndices(g.nv, vstep);
+    const vstep = finishStep(g.dv), lines = ordered(s, lineIndices(g.nv, vstep));
     const gapMin = Math.max(2, Math.ceil(3 / g.du));     // gaps shorter than 3 mm are bridged along the surface
     const runs = [];
     lines.forEach((v, idx) => {
-      const fwd = idx % 2 === 0;
+      const fwd = fwdOf(s, idx);
       const zs = new Float32Array(g.nu);
       for (let k = 0; k < g.nu; k++) zs[k] = g.z(fwd ? k : g.nu - 1 - k, v);
       let k = 0;
@@ -552,7 +637,7 @@ export async function reliefToolpath(src, O, onProgress) {
         }
         const end = Math.min(g.nu - 1, e);
         const pts = [];
-        for (let m = a; m <= end; m++) { const u = fwd ? m : g.nu - 1 - m; pts.push(g.pt(u, v, zs[m])); }
+        for (let m = a; m <= end; m++) { const u = fwd ? m : g.nu - 1 - m; pts.push(g.pt(u, v, clear(zs[m]))); }
         runs.push({ pts: rdp3(pts, tol), v });
         k = end + 1;
       }
@@ -564,7 +649,7 @@ export async function reliefToolpath(src, O, onProgress) {
       if (prev) {
         const a = prev.pts[prev.pts.length - 1], b = r.pts[0];
         if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= Math.max(2 * dia, 3 * g.dv * vstep, 3)) {
-          chain.pts = rdp3([...linkAlong(a, b, (x, y) => Math.min(0, sampleZc(S, x, y)), Math.min(dx, dy)), ...r.pts], tol);
+          chain.pts = rdp3([...linkAlong(a, b, (x, y) => clear(Math.min(0, sampleZc(S, x, y))), Math.min(dx, dy)), ...r.pts], tol);
           chain.continue = true;
         }
       }
@@ -574,7 +659,7 @@ export async function reliefToolpath(src, O, onProgress) {
     onProgress && onProgress(scans.length === 2 && s === 'x' ? 0.9 : 1, 'Finishing pass…');
     await tick();
   }
-  if (pd > 0 && -minZ > pd + 1e-6 && leave === 0) warnings.push('Stock to leave is 0: the finishing pass re-traces the last roughing level.');
+  if (roughed && leave === 0 && !flat) warnings.push('Stock to leave is 0: the finishing pass re-traces the last roughing level.');
   if (!(-minZ > 0.001)) warnings.push('The picture produced no depth (is it blank, or is "dark is deep" the wrong way round?).');
   return { chains, warnings, surface: S, minZ };
 }
@@ -618,21 +703,28 @@ export async function photoToolpath(src, O, onProgress) {
     const d = flat ? k * dmax : grooveDepth(O.tool, k * sp);
     return -Math.max(0.02, Math.min(dmax, d));
   };
-  const pts = [];
-  for (let li = 0; li < lines; li++) {
-    const row = lines - 1 - li;       // image row 0 is the top; line 0 is the front (lowest Y)
-    const y = y0 + li * sp, fwd = li % 2 === 0, line = [];
+  // left to right: the first line is the top of the picture, and each line runs left to right (the bit lifts and
+  // goes back between lines), or back and forth. The older way starts at the front, back and forth.
+  const ltr = inLines(O), oneWay = ltr && O.lineDir !== 'zigzag';
+  const chains = [];
+  let pts = [];
+  for (let n = 0; n < lines; n++) {
+    const li = ltr ? lines - 1 - n : n;   // line 0 is the front (lowest Y)
+    const row = lines - 1 - li;           // image row 0 is the top
+    const y = y0 + li * sp, fwd = oneWay || n % 2 === 0, line = [];
     for (let k = 0; k < cols; k++) {
       const i = fwd ? k : cols - 1 - k;
       line.push([i * dx, y, zFor(g[row * cols + i])]);
     }
-    if (li > 0) { const e = line[0]; pts.push([e[0], e[1], Math.max(lift, e[2])]); } // step to the next line just above the surface
+    if (oneWay) { if (n > 0) { chains.push({ pts, approach: 1, finishing: true }); pts = []; } }
+    else if (n > 0) { const e = line[0]; pts.push([e[0], e[1], Math.max(lift, e[2])]); } // step to the next line just above the surface
     pts.push(...rdp3(line, 0.008));
-    if (li % 40 === 0) { onProgress && onProgress(li / lines, 'Engraving lines…'); await tick(); }
+    if (n % 40 === 0) { onProgress && onProgress(n / lines, 'Engraving lines…'); await tick(); }
   }
+  if (pts.length) chains.push({ pts, approach: 1, finishing: true });
   const surfaceY = l => y0 + l * sp;
   if (O.finish === 'painted') warnings.push('Painted board: paint or stain the surface dark and let it dry before engraving. The grooves show light wood.');
-  return { chains: [{ pts, approach: 1, finishing: true }], warnings, minZ: -dmax, photo: { lines, spacing: sp, maxDepth: dmax, firstY: surfaceY(0) } };
+  return { chains, warnings, minZ: -dmax, photo: { lines, spacing: sp, maxDepth: dmax, firstY: surfaceY(0) } };
 }
 
 function sampleZc(S, x, y) {
@@ -676,7 +768,7 @@ function segmentInside(a, b, region, step = 0.25) {
 }
 
 /** Nearest-neighbour ordering; optional containment rule (holes / inner loops before outer). */
-function orderLoops(loops, start = [0, 0], innerFirst = false) {
+function orderLoops(loops, start = [0, 0], innerFirst = false, leftToRight = false) {
   const left = loops.map((l, i) => ({ l, i, box: bbox(l.pts) }));
   const deps = new Map();
   if (innerFirst) for (const a of left) for (const b of left) {
@@ -689,6 +781,8 @@ function orderLoops(loops, start = [0, 0], innerFirst = false) {
     let best = -1, bd = Infinity;
     for (let k = 0; k < left.length; k++) {
       if ((deps.get(left[k]) || 0) > 0) continue;
+      // left to right: the shape that starts furthest left next (the higher one first when level)
+      if (leftToRight) { const d = left[k].box[0] * 1e6 - left[k].box[3]; if (d < bd) { bd = d; best = k; } continue; }
       const p = left[k].l.pts;
       let d = Infinity;
       if (left[k].l.closed) for (const q of p) d = Math.min(d, (q[0] - cur[0]) ** 2 + (q[1] - cur[1]) ** 2);
@@ -699,7 +793,11 @@ function orderLoops(loops, start = [0, 0], innerFirst = false) {
     const it = left.splice(best, 1)[0];
     for (const b of it.blocks || []) deps.set(b, deps.get(b) - 1);
     let pts = it.l.pts;
-    if (it.l.closed) pts = rotateTo(pts, cur[0], cur[1]);
+    if (leftToRight) {
+      // start each shape at its leftmost point, a line at its left end
+      if (it.l.closed) { let m = 0; for (let q = 1; q < pts.length; q++) if (pts[q][0] < pts[m][0]) m = q; pts = pts.slice(m).concat(pts.slice(0, m)); }
+      else if (pts[pts.length - 1][0] < pts[0][0]) pts = pts.slice().reverse();
+    } else if (it.l.closed) pts = rotateTo(pts, cur[0], cur[1]);
     else if ((pts[pts.length - 1][0] - cur[0]) ** 2 + (pts[pts.length - 1][1] - cur[1]) ** 2 < (pts[0][0] - cur[0]) ** 2 + (pts[0][1] - cur[1]) ** 2) pts = pts.slice().reverse();
     out.push({ ...it.l, pts });
     const e = it.l.closed ? pts[0] : pts[pts.length - 1];
@@ -997,6 +1095,15 @@ export function vectorToolpath(polys, O) {
     // each ring inward pile up into points 0.05 mm apart, which slows the machine down
     const D = tidy(offsetPolys(region, -R, 'round'));
     if (!D.length) return { chains, warnings: ['The dark areas are narrower than the tool, so nothing can be pocketed. Use a smaller tool or a bigger size.'] };
+    if (O.edgeOnly) {
+      // after carving in lines: one pass around the edge of each shape at its depth, left to right, for crisp walls
+      const z = -Math.abs(+O.depth || 0);
+      const rings = D.map(p => ({ closed: true, pts: ccw(p.pts, (areaOf(p.pts) > 0) === conventional) }));
+      for (const r of orderLoops(rings, [0, 0], false, true)) chains.push({ pts: r.pts.concat([r.pts[0]]).map(p => [p[0], p[1], z]), approach: 1, edge: true });
+      const missed = boolean(region, boolean(offsetPolys(D, R, 'round'), [], 'union'), 'difference').reduce((a, p) => a + Math.abs(areaOf(p.pts)), 0);
+      if (missed > 1) warnings.push(`About ${Math.round(missed)} mm² of the dark areas is narrower than the tool and stays uncut.`);
+      return { chains, warnings };
+    }
     const so = Math.max(0.05, (+O.stepover || 40) / 100 * dia);
     const sets = [D];
     for (let k = 0; k < 4000; k++) { const nx = tidy(offsetPolys(sets[sets.length - 1], -so, 'round')); if (!nx.length) break; sets.push(nx); }
@@ -1035,7 +1142,7 @@ export function vectorToolpath(polys, O) {
       return { closed: true, pts: ccw(p.pts, partInside ? !conventional : conventional) };
     });
   }
-  const ordered = orderLoops(loops, [0, 0], O.op !== 'outline');
+  const ordered = orderLoops(loops, [0, 0], O.op !== 'outline', inLines(O));
   const tabsOn = O.tabs && (O.op === 'outside' || O.op === 'inside') && +O.tabCount > 0 && +O.tabHeight > 0;
   const tabTop = -(Math.abs(+O.depth) - Math.min(Math.abs(+O.depth), +O.tabHeight || 0));
   for (const l of ordered) {
@@ -1198,6 +1305,62 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
  * Cut in depth bands, shallowest first: a band is cleared wherever a colour goes at least that deep,
  * so neighbouring colours are not left as thin walls between them.
  */
+/** The outlines of each depth of a colour layers carving: [{ depth, polys, names }], shallowest first. */
+export async function layerShapes(src, O, onProgress) {
+  const L = src.layers;
+  if (!L || !L.colors.length) return { shapes: [], warnings: ['This carving type needs a picture with colours.'] };
+  const depths = L.colors.map((c, i) => Math.max(0, Math.abs(+(O.layerDepths || [])[i] || 0)));
+  const steps = [...new Set(depths.filter(d => d > 0).map(d => Math.round(d * 1000) / 1000))].sort((a, b) => a - b);
+  if (!steps.length) return { shapes: [], warnings: ['Every colour layer is set to 0 mm, so nothing is cut. Give the colours to carve a depth.'] };
+  const { w, h, labels } = L;
+  let tw = Math.max(2, Math.ceil(+O.width / DOT)), th = Math.max(2, Math.ceil(+O.height / DOT));
+  if (tw * th > 25e6) { const k = Math.sqrt(25e6 / (tw * th)); tw = Math.max(2, Math.floor(tw * k)); th = Math.max(2, Math.floor(th * k)); }
+  const pxW = O.width / tw, pxH = O.height / th;
+  const minAreaPx = Math.max(1, (+O.minArea || 0) / (pxW * pxH));
+  const shapes = [];
+  for (let k = 0; k < steps.length; k++) {
+    const bottom = steps[k];
+    onProgress && onProgress(0.3 * k / steps.length, `Layer ${k + 1} of ${steps.length}…`); await tick();
+    const deep = new Uint8Array(depths.length); depths.forEach((d, i) => { deep[i] = d >= bottom - 1e-6 ? 1 : 0; });
+    const lg = new Float32Array(w * h); for (let i = 0; i < lg.length; i++) lg[i] = deep[labels[i]] ? 0 : 1;
+    const mask = maskFromGray(resample(lg, w, h, tw, th), 0.5, false);
+    const loops = traceMask(mask, tw, th, { simplifyTol: 0.6, minArea: minAreaPx, smooth: O.traceSmooth | 0 });
+    shapes.push({ depth: bottom, polys: loops.map(l => ({ closed: true, pts: l.pts.map(([x, y]) => [x * pxW, (th - y) * pxH]) })), names: L.colors.filter((c, i) => depths[i] >= bottom - 1e-6).map(c => c.name.toLowerCase()).join(', ') });
+  }
+  return { shapes, warnings: [] };
+}
+
+/** Carve in lines across the picture: 3D carving, and V-carve, carve out and colour layers when the order is left to right. */
+async function lineCarving(src, O, onProgress) {
+  let shapes = null, warnings = [];
+  if (O.op === 'vcarve' && O.tool?.type !== 'vbit') return { chains: [], warnings: ['V-carve needs a V-bit: choose one under Bit.'] };
+  if (O.op === 'layers') {
+    const r = await layerShapes(src, O, onProgress);
+    if (!r.shapes.length) return { chains: [], warnings: r.warnings };
+    shapes = r.shapes;
+  } else if (O.op === 'pocket' || O.op === 'vcarve') {
+    onProgress && onProgress(0.05, 'Reading the picture…'); await tick();
+    shapes = [{ depth: Math.abs(+O.depth || 0), polys: src.polys ? src.polys : traceSource(src, O) }];
+    if (!shapes[0].polys.some(p => p.closed && p.pts.length > 2)) return { chains: [], warnings: ['Nothing to carve: no dark areas were found in the picture.'], polys: shapes[0].polys };
+  }
+  const res = await reliefToolpath(shapes ? { ...src, shapes } : src, O, onProgress);
+  res.warnings = res.warnings.filter(w => !/produced no depth/.test(w) || !shapes);
+  if (shapes && O.op !== 'layers') res.polys = shapes[0].polys;
+  // flat floors: one pass around the edges at the end, so the walls are crisp, not stepped by the lines
+  if (shapes && O.op !== 'vcarve' && O.edgePass !== false) {
+    const missed = [];
+    for (const sh of shapes) {
+      const r = vectorToolpath(sh.polys, { ...O, op: 'pocket', depth: sh.depth, edgeOnly: true });
+      res.chains.push(...r.chains);
+      for (const wmsg of r.warnings) { const m = /About (\d+) mm²/.exec(wmsg); if (m) missed.push(O.op === 'layers' ? `${m[1]} mm² at ${sh.depth} mm (${sh.names})` : `about ${m[1]} mm² of the dark areas`); }
+      if (!r.chains.length && sh.polys.length) missed.push(O.op === 'layers' ? `all of ${sh.names} at ${sh.depth} mm` : 'all of it');
+    }
+    if (missed.length) warnings.push(`Parts narrower than the bit stay uncut: ${missed.join('; ')}. A smaller bit cuts more of the detail.`);
+  }
+  res.warnings.push(...warnings);
+  return res;
+}
+
 export async function layersToolpath(src, O, onProgress) {
   const L = src.layers;
   if (!L || !L.colors.length) return { chains: [], warnings: ['This carving type needs a picture with colours.'] };
@@ -1239,7 +1402,8 @@ export async function layersToolpath(src, O, onProgress) {
 
 export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
   let res;
-  if (O.op === 'layers') res = await layersToolpath(src, O, onProgress);
+  if (O.op !== 'photo' && cutInLines(O)) res = await lineCarving(src, O, onProgress);
+  else if (O.op === 'layers') res = await layersToolpath(src, O, onProgress);
   else if (O.op === 'vcarve') {
     const polys = src.polys ? src.polys : traceSource(src, O);
     onProgress && onProgress(0.5, 'Calculating V-carve…'); await tick();
