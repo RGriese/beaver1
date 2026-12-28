@@ -610,18 +610,23 @@ test('3D styles: normal carves the picture in, emboss and raised make it stand u
   assert.ok(hr.chains.filter(c => c.finishing).length > normal.chains.filter(c => c.finishing).length, 'more lines than standard');
 });
 
-test('left to right: every carving starts at the top left, each line runs left to right following the highs and lows', async () => {
+test('like a laser engraver: lines along X from the bottom, back and forth, following the highs and lows; outlines by the cut planner', async () => {
   const rect = (x0, y0, x1, y1) => ({ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
   const lineChains = r => r.chains.filter(c => !c.edge && c.pts.some(p => p[2] < -0.01));
-  const leftToRight = (chains, what) => {
-    let prevY = Infinity;
-    for (const c of chains) {
-      for (let k = 1; k < c.pts.length; k++) assert.ok(c.pts[k][0] >= c.pts[k - 1][0] - 1e-6 || Math.abs(c.pts[k][1] - c.pts[k - 1][1]) > 1e-6, `${what}: a line runs right to left at ${c.pts[k]}`);
-      const y = c.pts[0][1]; if (y > prevY + 1e-6) return false;   // lines go from the top down (a new pass starts at the top again)
-      prevY = y;
+  // the cutting moves (below the surface) of a list of chains, as lines: [y, x of the first cut, x of the last cut]
+  const cutLines = chains => {
+    const out = [];
+    for (const c of chains) for (const p of c.pts) {
+      if (p[2] > -0.01) continue;
+      const l = out.at(-1);
+      if (l && Math.abs(l.y - p[1]) < 1e-6) l.x1 = p[0]; else out.push({ y: p[1], x0: p[0], x1: p[0] });
     }
-    return true;
+    return out.filter(l => Math.abs(l.x1 - l.x0) > 0.5);
   };
+  // the lines go up from the bottom (a new pass starts at the bottom again): the number of restarts
+  const restarts = (lines, up = true) => lines.reduce((n, l, k) => n + (k && (up ? l.y < lines[k - 1].y - 1e-6 : l.y > lines[k - 1].y + 1e-6) ? 1 : 0), 0);
+  // back and forth: each pass starts left to right, and every next line goes the other way
+  const backAndForth = lines => lines.every((l, k) => (l.x1 > l.x0) === (k === 0 || l.y < lines[k - 1].y - 1e-6 ? true : !(lines[k - 1].x1 > lines[k - 1].x0)));
   // carve out: flat floors cut by the passes in lines, never outside the shape, then one pass around the edge
   const P = job({ op: 'pocket', depth: 3, passDepth: 1, tool: { type: 'flat', dia: 3.175 }, stepover: 40 });
   const pr = await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, P, device, { name: 'sq' });
@@ -632,18 +637,22 @@ test('left to right: every carving starts at the top left, each line runs left t
   }
   const lc = lineChains(pr);
   assert.deepEqual([...new Set(lc.flatMap(c => c.pts.filter(p => p[2] < -0.01).map(p => +p[2].toFixed(3))))].sort((a, b) => b - a), [-1, -2, -3], 'one level per pass, the last at the depth');
-  const first = lc[0].pts[0];
-  assert.ok(first[0] < 10 + R + 0.3 && first[1] > 35 - R - 0.3, `starts at the top left of the pocket: ${first}`);
-  let passes = 0, prevY = Infinity;
-  for (const c of lc) { if (c.pts[0][1] > prevY + 1e-6) passes++; prevY = c.pts[0][1]; for (let k = 1; k < c.pts.length; k++) assert.ok(c.pts[k][0] >= c.pts[k - 1][0] - 1e-6, 'each line runs left to right'); }
-  assert.equal(passes, 2, 'three passes, each from the top down');
+  const first = lc[0].pts.find(p => p[2] < -0.01);
+  assert.ok(first[0] < 10 + R + 0.3 && first[1] < 10 + R + 0.4 * 3.175 + 0.1, `starts at the bottom left of the pocket, within one line: ${first}`);
+  const pl = cutLines(lc);
+  assert.equal(restarts(pl), 2, 'three passes, each from the bottom up');
+  assert.ok(pl.length > 20 && backAndForth(pl), 'back and forth: the first line left to right, the next right to left');
   const edge = pr.chains.filter(c => c.edge);
   assert.equal(edge.length, 1, 'one pass around the edge');
   assert.ok(edge[0].pts.every(p => Math.abs(p[2] + 3) < 1e-9) && Math.abs(Math.min(...edge[0].pts.map(p => p[0])) - (10 + R)) < 0.02, 'the edge pass is at the depth, one radius in');
-  // back and forth when asked
-  const zz = await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, { ...P, lineDir: 'zigzag' }, device, { name: 'sq' });
+  // one direction when asked: every line left to right, the bit lifting between lines
+  const ow = await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, { ...P, lineDir: 'oneway' }, device, { name: 'sq' });
+  assert.ok(cutLines(lineChains(ow)).every(l => l.x1 > l.x0), 'one direction: every line left to right');
   const lifts = r => lineChains(r).filter(c => !c.continue).length;
-  assert.ok(lifts(zz) < lifts(pr) / 4, `back and forth keeps the bit down from line to line (${lifts(zz)} lifts, against ${lifts(pr)} left to right)`);
+  assert.ok(lifts(pr) < lifts(ow) / 4, `back and forth keeps the bit down from line to line (${lifts(pr)} lifts, against ${lifts(ow)} one way)`);
+  // starting at the top when asked
+  const tp = cutLines(lineChains(await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, { ...P, scanStart: 'top', lineDir: 'oneway' }, device, { name: 'sq' })));
+  assert.ok(tp[0].y > 35 - R - 0.3 && tp[0].x0 < 10 + R + 0.3 && restarts(tp, false) === 2, 'starting at the top left, working down');
   // V-carve in lines: grooves as wide and deep as the V-bit allows, nothing cut outside the shapes
   const tool = { type: 'vbit', dia: 1.7, angle: 60, tip: 0, flutes: 2 };
   const V = job({ op: 'vcarve', depth: 1.47, passDepth: 1.47, tool, width: 40, height: 25, placeX: 0, placeY: 0, stockW: 40, stockH: 25, stepover: 5 });
@@ -660,25 +669,72 @@ test('left to right: every carving starts at the top left, each line runs left t
     const inShape = shapes.some(sh => { const [a, b] = [sh.pts[0], sh.pts[2]]; const r = -p[2] * t30 - 0.03; return p[0] >= a[0] + r && p[0] <= b[0] - r && p[1] >= a[1] + r && p[1] <= b[1] - r; });
     assert.ok(inShape, `V-bit cuts outside a shape at ${p.map(v => v.toFixed(3))}`);
   }
-  assert.ok(leftToRight(lineChains(vr).filter(c => c.finishing), 'V-carve'), 'V-carve lines go from the top down');
-  // outlines: shapes in order from left to right, each starting at its leftmost point
-  const disc = (cx, cy) => ({ closed: true, pts: Array.from({ length: 36 }, (_, k) => [cx + 4 * Math.cos(k * Math.PI / 18), cy + 4 * Math.sin(k * Math.PI / 18)]) });
+  const vl = cutLines(lineChains(vr).filter(c => c.finishing));
+  assert.ok(vl.length > 10 && restarts(vl) === 0, 'V-carve lines go from the bottom up');
+  assert.ok(typeof vr.interval === 'number' && Math.abs(vr.interval - 0.085) < 0.03, `line interval reported: ${vr.interval}`);
+  // outlines and cut-outs, like a laser cut planner: inner shapes first, then the nearest shape; or left to right
+  const disc = (cx, cy, r = 4) => ({ closed: true, pts: Array.from({ length: 36 }, (_, k) => [cx + r * Math.cos(k * Math.PI / 18), cy + r * Math.sin(k * Math.PI / 18)]) });
   const L = job({ op: 'outline', depth: 0.5, passDepth: 0.5, tool });
-  const lr = await cam.buildRouterJob({ polys: [disc(45, 20), disc(10, 30), disc(28, 10)] }, L, device, { name: 'o' });
+  const three = [disc(45, 20), disc(10, 30), disc(28, 10)];
+  const near = await cam.buildRouterJob({ polys: three }, L, device, { name: 'o' });
+  assert.deepEqual(near.chains.map(c => Math.round(Math.hypot(c.pts[0][0] - 28, c.pts[0][1] - 10)) <= 4 ? 'b' : Math.round(Math.hypot(c.pts[0][0] - 45, c.pts[0][1] - 20)) <= 4 ? 'c' : 'a'), ['b', 'c', 'a'], 'shortest travel: the nearest shape next');
+  const lr = await cam.buildRouterJob({ polys: three }, { ...L, cutOrder: 'ltr' }, device, { name: 'o' });
   assert.deepEqual(lr.chains.map(c => Math.round(c.pts[0][0])), [6, 24, 41], 'left to right, from each shape\'s leftmost point');
-  // photo engraving: the first line is the top of the picture, every line left to right
+  const C = job({ op: 'outside', depth: 1, passDepth: 1, tool: { type: 'flat', dia: 2, flutes: 2 }, tabs: false });
+  for (const cutOrder of ['planner', 'ltr']) {
+    const ring = await cam.buildRouterJob({ polys: [disc(20, 20, 15), disc(10, 20, 3)] }, { ...C, cutOrder }, device, { name: 'ring' });
+    const size = c => Math.max(...c.pts.map(p => p[0])) - Math.min(...c.pts.map(p => p[0]));
+    assert.ok(ring.chains.length >= 2 && size(ring.chains[0]) < 10 && size(ring.chains.at(-1)) > 25, `${cutOrder}: the hole is cut before the outside`);
+  }
+  // photo engraving: the first line is the bottom of the picture, back and forth; or from the top, every line left to right
   const w = 40, gray = new Float32Array(w * w); for (let i = 0; i < gray.length; i++) gray[i] = (i % w) / w;
   const F = job({ op: 'photo', width: 20, height: 20, tool: { type: 'vbit', dia: 3.175, angle: 30, tip: 0.1 }, lineSpacing: 0.7 });
   const fr = await cam.buildRouterJob({ gray, w, h: w }, F, device, { name: 'ph' });
   checkProgram(fr.gcode, F);
-  assert.ok(fr.chains.length > 20 && fr.chains[0].pts[0][1] > 19 && leftToRight(fr.chains, 'photo'), 'photo lines from the top, left to right');
-  // 3D carving starts at the top left too; the older way still starts at the front
+  const fl = cutLines(fr.chains);
+  assert.ok(fl.length > 20 && fl[0].y < 1 && restarts(fl) === 0 && backAndForth(fl), 'photo lines from the bottom, back and forth');
+  const ft = cutLines((await cam.buildRouterJob({ gray, w, h: w }, { ...F, scanStart: 'top', lineDir: 'oneway' }, device, { name: 'ph' })).chains);
+  assert.ok(ft[0].y > 19 && restarts(ft, false) === 0 && ft.every(l => l.x1 > l.x0), 'photo from the top, every line left to right');
+  // 3D carving starts at the bottom too, and from the top when asked
   const disc2 = { gray: Float32Array.from({ length: 900 }, (_, i) => Math.hypot(i % 30 - 15, Math.floor(i / 30) - 15) < 10 ? 0.3 : 1), w: 30, h: 30 };
   const Z = job({ op: 'relief', width: 30, height: 30, depth: 1, passDepth: 2, tool: { type: 'ball', dia: 1.588 }, smooth: 0 });
-  const zr = await cam.buildRouterJob(disc2, Z, device, { name: 'r' });
-  const fin = zr.chains.filter(c => c.finishing);
-  assert.ok(fin[0].pts[0][1] > fin.at(-1).pts[0][1] && leftToRight(fin, '3D'), '3D carving: top first, left to right');
-  const old = await cam.buildRouterJob(disc2, { ...Z, order: 'shapes' }, device, { name: 'r' });
-  const ofin = old.chains.filter(c => c.finishing);
-  assert.ok(ofin[0].pts[0][1] < ofin.at(-1).pts[0][1], 'the older way starts at the front');
+  const zf = cutLines((await cam.buildRouterJob(disc2, Z, device, { name: 'r' })).chains.filter(c => c.finishing));
+  assert.ok(zf.length > 10 && restarts(zf) === 0, '3D carving: bottom first, working up');
+  const zt = cutLines((await cam.buildRouterJob(disc2, { ...Z, scanStart: 'top' }, device, { name: 'r' })).chains.filter(c => c.finishing));
+  assert.ok(zt.length > 10 && restarts(zt, false) === 0 && zt[0].y > zf[0].y, '3D carving from the top when asked');
+});
+
+test('drawings: each colour is a layer with its own depth, filled, filled with an edge pass, or followed as a line', async () => {
+  const rect = (x0, y0, x1, y1, li) => ({ closed: true, li, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const polys = [rect(10, 10, 40, 30, 0), rect(18, 15, 30, 25, 1), { closed: false, li: 2, pts: [[5, 40], [45, 40]] }];
+  const layers = { vector: true, colors: [{ name: 'Red', rgb: [255, 0, 0], count: 1, closed: 1 }, { name: 'Blue', rgb: [0, 0, 255], count: 1, closed: 1 }, { name: 'Green', rgb: [0, 192, 0], count: 1, closed: 0 }] };
+  const d = cam.vectorLayerDefaults(layers, 3);
+  assert.deepEqual(d.modes, ['both', 'both', 'line'], 'closed shapes are filled with an edge pass, open lines followed');
+  const tool = { type: 'flat', dia: 2, flutes: 2 };
+  const O = job({ op: 'layers', width: 50, height: 45, layerDepths: [1, 2, 0.5], layerModes: ['both', 'fill', 'line'], passDepth: 1, tool, stepover: 40 });
+  for (const order of ['ltr', 'shapes']) {
+    const r = await cam.buildRouterJob({ polys, layers }, { ...O, order }, device, { name: 'd' });
+    checkProgram(r.gcode, { ...O, depth: 2 });
+    const cut = r.chains.flatMap(c => c.pts).filter(p => p[2] < -0.01);
+    const deepest = (x0, y0, x1, y1) => Math.min(...cut.filter(p => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1).map(p => p[2]));
+    assert.ok(Math.abs(deepest(18, 16, 30, 24) + 2) < 1e-6, `${order}: blue filled 2 mm deep`);
+    assert.ok(Math.abs(deepest(11, 11, 16, 29) + 1) < 1e-6, `${order}: red filled 1 mm deep around it`);
+    for (const p of cut) {
+      const onLine = Math.abs(p[1] - 40) < 1e-6 && Math.abs(p[2] + 0.5) < 1e-6;
+      assert.ok(onLine || (p[0] >= 11 - 1e-6 && p[0] <= 39 + 1e-6 && p[1] >= 11 - 1e-6 && p[1] <= 29 + 1e-6), `${order}: cut outside the shapes at ${p}`);
+    }
+    const last = r.chains.at(-1);
+    assert.ok(last.pts.every(p => Math.abs(p[1] - 40) < 1e-6) && Math.min(...last.pts.map(p => p[2])) === -0.5, `${order}: the green line is followed last, at 0.5 mm`);
+    if (order === 'ltr') {
+      const edges = r.chains.filter(c => c.edge);
+      assert.equal(edges.length, 1, 'one edge pass: red only (blue is Fill)');
+      assert.ok(edges[0].pts.every(p => Math.abs(p[2] + 1) < 1e-9), 'the edge pass is at red\'s depth');
+    }
+    assert.ok(/Layer Green: 0\.5 mm deep, line/.test(r.gcode) || !r.gcode.includes('Layer '), 'layer list in the G-code header');
+  }
+  // a colour set to 0 is not cut; a Fill on a colour with only lines is reported
+  const r0 = await cam.buildRouterJob({ polys, layers }, { ...O, layerDepths: [0, 0, 0.5] }, device, { name: 'd' });
+  assert.ok(r0.chains.flatMap(c => c.pts).every(p => p[2] > -0.01 || Math.abs(p[1] - 40) < 1e-6), 'only the green line is cut');
+  const r1 = await cam.buildRouterJob({ polys, layers }, { ...O, layerModes: ['both', 'fill', 'fill'] }, device, { name: 'd' });
+  assert.ok(r1.warnings.some(w => /Green has no closed shapes/.test(w)), 'a fill on lines only is reported');
 });
