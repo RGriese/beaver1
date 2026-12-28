@@ -1453,9 +1453,124 @@ export async function layersToolpath(src, O, onProgress) {
 // perimeter (a rectangle, rounded rectangle, circle or oval, or the shape of the artwork), outside the line, with
 // holding tabs. With the same bit it is the end of the same program; with another bit it is a second program,
 // run after the bit is changed and Z zero is set again.
-export const CUT_SHAPES = { rect: 'Rectangle', round: 'Rounded rectangle', ellipse: 'Circle / oval', outline: 'Around the artwork' };
+export const CUT_SHAPES = { rect: 'Rectangle', round: 'Rounded rectangle', ellipse: 'Circle / oval', outline: 'Around the artwork', file: 'Your own shape (PNG, SVG…)' };
+export const CUT_FITS = { inside: 'Big enough to hold the design', stretch: 'Stretched to the design plus the margin', size: 'Set its width' };
 export function defaultCut() {
-  return { on: false, shape: 'rect', margin: 5, radius: 6, through: true, depth: 3, bit: 'same', tabs: true, tabCount: 4, tabWidth: 6, tabHeight: 1.5 };
+  return { on: false, shape: 'rect', margin: 5, radius: 6, through: true, depth: 3, bit: 'same', tabs: true, tabCount: 4, tabWidth: 6, tabHeight: 1.5,
+    file: null, fit: 'inside', fileW: 100, offX: 0, offY: 0, holes: false };
+}
+
+// ---- your own cut-out shape, from a picture or a drawing
+/**
+ * The outlines of a shape file, ready to size: rings in a 0..1 × 0..1 box (Y up), outer rings and holes,
+ * with the shape's proportions. Specks and stray marks are dropped.
+ */
+export function cutShapeFromPolys(polys, name = '') {
+  let closed = polys.filter(p => p.closed && p.pts.length > 2);
+  if (!closed.length) {
+    // a drawing of open lines whose ends meet is closed
+    const all = polys.flatMap(p => p.pts), bb = all.length ? bbox(all) : [0, 0, 0, 0], tol = Math.hypot(bb[2] - bb[0], bb[3] - bb[1]) * 0.01;
+    closed = polys.filter(p => p.pts.length > 2 && Math.hypot(p.pts[0][0] - p.pts.at(-1)[0], p.pts[0][1] - p.pts.at(-1)[1]) <= tol).map(p => ({ closed: true, pts: p.pts }));
+  }
+  if (!closed.length) return { rings: [], aspect: 1, name, error: 'This file has no closed outline to cut along. Use a filled shape, or a drawing whose lines join up.' };
+  let rings = boolean(closed, [], 'union', 'evenodd').filter(p => p.pts.length > 2);
+  const big = Math.max(0, ...rings.map(r => Math.abs(areaOf(r.pts))));
+  rings = rings.filter(r => Math.abs(areaOf(r.pts)) >= big * (areaOf(r.pts) > 0 ? 0.02 : 0.005));
+  if (!rings.length) return { rings: [], aspect: 1, name, error: 'No outline was found in this file.' };
+  const [a, b, c, d] = bbox(rings.flatMap(r => r.pts)), w = Math.max(1e-9, c - a), h = Math.max(1e-9, d - b), S = Math.max(w, h);
+  const out = rings.map(r => {
+    const pts = simplify(r.pts.map(([x, y]) => [(x - a) / S, (y - b) / S]), 0.0006);
+    return { hole: areaOf(r.pts) < 0, pts: pts.map(([x, y]) => [+(x * S / w).toFixed(5), +(y * S / h).toFixed(5)]) };
+  }).filter(r => r.pts.length > 2);
+  const outer = out.filter(r => !r.hole).length;
+  return { rings: out, aspect: w / h, name, outer, holes: out.length - outer };
+}
+/**
+ * The outline of a picture: its solid (not see-through) part when it has see-through parts, otherwise its
+ * dark part. A light shape on a dark background is read the other way round.
+ */
+export function cutShapeFromImage(rgba, w, h, name = '') {
+  const n = w * h, mask = new Uint8Array(n);
+  let clear = 0;
+  for (let i = 0; i < n; i++) if (rgba[i * 4 + 3] < 128) clear++;
+  const seeThrough = clear > n * 0.005 && clear < n * 0.995;
+  for (let i = 0; i < n; i++) {
+    const r = rgba[i * 4], g = rgba[i * 4 + 1], bl = rgba[i * 4 + 2], al = rgba[i * 4 + 3] / 255;
+    if (seeThrough) mask[i] = al >= 0.5 ? 1 : 0;
+    else { const lum = ((0.299 * r + 0.587 * g + 0.114 * bl) * al + 255 * (1 - al)) / 255; mask[i] = lum < 0.5 ? 1 : 0; }
+  }
+  // the border is mostly "shape": it is a light shape on a dark background
+  let edge = 0, on = 0;
+  for (let x = 0; x < w; x++) { on += mask[x] + mask[(h - 1) * w + x]; edge += 2; }
+  for (let y = 0; y < h; y++) { on += mask[y * w] + mask[y * w + w - 1]; edge += 2; }
+  if (on > edge * 0.6) for (let i = 0; i < n; i++) mask[i] ^= 1;
+  const loops = traceMask(mask, w, h, { simplifyTol: 0.7, minArea: Math.max(4, n * 0.0002) });
+  const r = cutShapeFromPolys(loops.map(l => ({ closed: true, pts: l.pts.map(([x, y]) => [x, h - y]) })), name);
+  if (r.error && !loops.length) r.error = seeThrough ? 'This picture has no solid part to cut around.' : 'No dark shape was found in this picture. Use a dark shape on a light background, or a PNG with a see-through background.';
+  return r;
+}
+const inRings = (x, y, rings) => { let k = 0; for (const r of rings) if (pointInPoly(x, y, r.pts)) k++; return k % 2 === 1; };
+const fitCache = new Map();   // the settings are copied for every calculation, so this goes by the shape's contents
+/** The smallest size of a shape (keeping its proportions) that holds a W × H box, and where in the shape the box sits. */
+function fitInside(rings, asp, W, H) {
+  // the box is inside the shape when its middle is inside and no edge of the shape touches it (exact, not sampled)
+  const hits = (px, py, qx, qy, x0, y0, x1, y1) => {   // does the segment p→q touch the box? (Liang–Barsky)
+    let t0 = 0, t1 = 1; const dx = qx - px, dy = qy - py;
+    for (const [p, q] of [[-dx, px - x0], [dx, x1 - px], [-dy, py - y0], [dy, y1 - py]]) {
+      if (Math.abs(p) < 1e-15) { if (q < 0) return false; continue; }
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return true;
+  };
+  const s0 = Math.max(W / asp, H);
+  const fits = (s, u0, v0) => {
+    const hu = W / 2 / (s * asp), hv = H / 2 / s, x0 = u0 - hu, x1 = u0 + hu, y0 = v0 - hv, y1 = v0 + hv;
+    if (!inRings(u0, v0, rings)) return false;
+    for (const r of rings) { const P = r.pts; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if (hits(P[j][0], P[j][1], P[i][0], P[i][1], x0, y0, x1, y1)) return false; }
+    return true;
+  };
+  const minS = (u0, v0) => {
+    if (fits(s0, u0, v0)) return s0;
+    let lo = s0, hi = s0 * 8;
+    if (!fits(hi, u0, v0)) return Infinity;
+    for (let i = 0; i < 22; i++) { const mid = (lo + hi) / 2; if (fits(mid, u0, v0)) hi = mid; else lo = mid; }
+    return hi;
+  };
+  let best = { s: minS(0.5, 0.5), u0: 0.5, v0: 0.5 };
+  // try other spots in the shape (a heart holds the design best above its middle), coarse then finer
+  for (const [span, n] of [[0.3, 6], [0.06, 4], [0.015, 4]]) {
+    const c = best;
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+      const u0 = c.u0 + span * i / n, v0 = c.v0 + span * j / n;
+      if (u0 <= 0 || u0 >= 1 || v0 <= 0 || v0 >= 1) continue;
+      const sz = minS(u0, v0);
+      if (sz < best.s - 1e-9) best = { s: sz, u0, v0 };
+    }
+  }
+  return best;
+}
+/** Your own shape, sized and placed in design coordinates. */
+function fileShape(O, C, W, H, m) {
+  const F = C.file, rings = F.rings.filter(r => C.holes || !r.hole), asp = F.aspect > 0 ? F.aspect : 1;
+  let sw, sh, u0 = 0.5, v0 = 0.5, note = '';
+  if (C.fit === 'stretch') { sw = W + 2 * m; sh = H + 2 * m; }
+  else if (C.fit === 'size') { sw = Math.max(1, +C.fileW || W); sh = sw / asp; }
+  else {
+    // the smallest size that holds the design and the margin, at the best spot in the shape
+    // sized by its outline: holes are cut where they fall (and Beaver warns if one is on the carving)
+    const key = [F.name, F.rings.length, F.rings.reduce((a, r) => a + r.pts.length, 0), asp, F.rings[0].pts[0], F.rings.at(-1).pts.at(-1), W, H, m].join('|');
+    let f = fitCache.get(key);
+    if (!f) { f = fitInside(F.rings.filter(r => !r.hole), asp, W + 2 * m, H + 2 * m); fitCache.set(key, f); if (fitCache.size > 16) fitCache.delete(fitCache.keys().next().value); }
+    if (isFinite(f.s)) ({ u0, v0 } = f); else note = 'the design does not fit inside your shape, so the shape is just sized to the design. Choose "Stretched to the design plus the margin", or set its width.';
+    const sz = isFinite(f.s) ? f.s : Math.max((W + 2 * m) / asp, H + 2 * m);
+    sw = sz * asp; sh = sz;
+  }
+  // the spot (u0, v0) of the shape sits on the middle of the design, then "Move the shape" moves it
+  const cx = W / 2 + (+C.offX || 0), cy = H / 2 + (+C.offY || 0);
+  const polys = rings.map(r => ({ closed: true, pts: r.pts.map(([u, v]) => [cx + (u - u0) * sw, cy + (v - v0) * sh]) }));
+  polys.note = note;
+  return polys;
 }
 /** A bit from the list, with the user's own measurements of it. */
 export function toolFromPreset(id, sizes = {}) {
@@ -1492,6 +1607,7 @@ export function perimeterPolys(O, artPolys = []) {
       for (let k = 0; k <= seg; k++) { const a = (a0 + 90 * k / seg) * Math.PI / 180; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
     return [{ closed: true, pts }];
   }
+  if (C.shape === 'file' && C.file?.rings?.length) return fileShape(O, C, W, H, m);
   if (C.shape === 'outline') {
     const closed = artPolys.filter(p => p.closed && p.pts.length > 2);
     if (closed.length) {
@@ -1506,7 +1622,9 @@ export function perimeterPolys(O, artPolys = []) {
 export function cutLayerToolpath(O, device, artPolys, artChains = []) {
   const CO = cutLayerCam(O, device), C = O.cut || {}, warnings = [];
   if (C.shape === 'outline' && !artPolys.some(p => p.closed && p.pts.length > 2)) warnings.push('Cut-out layer: the artwork has no closed shapes to go around, so the cut-out is a rectangle.');
+  if (C.shape === 'file' && !C.file?.rings?.length) warnings.push('Cut-out layer: choose the file with your shape (under Cut out). Until then the cut-out is a rectangle.');
   const polys = perimeterPolys(O, C.shape === 'outline' ? artPolys : []);
+  if (polys.note) warnings.push('Cut-out layer: ' + polys.note);
   const r = vectorToolpath(polys, CO);
   for (const w of r.warnings) if (!/^Holding tabs/.test(w)) warnings.push('Cut-out layer: ' + w);
   if (CO.tool.type === 'vbit') warnings.push('Cut-out layer: a V-bit cannot cut straight down through the material. Choose a flat end mill for the cut-out layer.');
@@ -1519,7 +1637,7 @@ export function cutLayerToolpath(O, device, artPolys, artChains = []) {
   const cuts = []; for (const c of artChains) for (const p of c.pts) if (p[2] < -0.05) cuts.push(p);
   const every = Math.max(1, Math.floor(cuts.length / 20000));
   let through = 0;
-  for (let k = 0; k < cuts.length; k += every) if (!inner.some(q => pointInPoly(cuts[k][0], cuts[k][1], q.pts))) through++;
+  for (let k = 0; k < cuts.length; k += every) if (!inRings(cuts[k][0], cuts[k][1], inner)) through++;   // inside the outline and not in a hole
   if (through) warnings.push('Cut-out layer: the cut-out line runs through the carving. Make the margin bigger.');
   if (C.through !== false) warnings.push(`Cut-out layer: cuts ${fmtN(CO.depth)} mm deep, 0.3 mm below the material, in ${CO.passCount} passes${CO.tabs && CO.tabCount > 0 ? `, leaving ${Math.round(CO.tabCount)} tabs ${fmtN(CO.tabWidth)} mm wide and ${fmtN(CO.tabHeight)} mm high to hold the piece` : ''}. Put a spare board under the material.`);
   return { chains: r.chains, warnings, CO, polys };

@@ -225,7 +225,14 @@ export class RouterWorkspace {
     this.cutForm = form([
       { key: 'cut.on', label: 'Layer 2: cut the piece out', type: 'check', help: 'After the artwork, the bit cuts the piece out of the material along a perimeter around it, outside the line, so the piece keeps its full size.' },
       { key: 'cut.shape', label: 'Shape', type: 'select', options: cam.CUT_SHAPES, show: cutOn },
-      { key: 'cut.margin', label: 'Margin around the artwork', type: 'len', min: 0, show: cutOn, help: 'How far the cut-out line is from the edge of the design (for Circle / oval: from the oval that just fits the design).' },
+      { type: 'button', label: 'Choose the shape file…', show: o => cutOn(o) && o.cut.shape === 'file', onClick: () => this.pickCutShape() },
+      { type: 'note', label: o => o.cut.file ? `Your shape: ${o.cut.file.name}, ${o.cut.file.outer} outline${o.cut.file.outer === 1 ? '' : 's'}${o.cut.file.holes ? ` and ${o.cut.file.holes} hole${o.cut.file.holes === 1 ? '' : 's'}` : ''}.` : 'Open a PNG or SVG with the shape to cut out (JPG, BMP, GIF, WebP and DXF work too). In a picture the shape is the solid part of a PNG with a see-through background, or the dark part on a light background.', show: o => cutOn(o) && o.cut.shape === 'file' },
+      { key: 'cut.fit', label: 'Size', type: 'select', options: cam.CUT_FITS, show: o => cutOn(o) && o.cut.shape === 'file', help: 'Big enough to hold the design: the smallest size, keeping its proportions, with the whole design and the margin inside it. Stretched: the shape is stretched to the design plus the margin. Set its width: you choose the width and the height keeps its proportions.' },
+      { key: 'cut.fileW', label: 'Shape width', type: 'len', min: 1, show: o => cutOn(o) && o.cut.shape === 'file' && o.cut.fit === 'size' },
+      { key: 'cut.margin', label: 'Margin around the artwork', type: 'len', min: 0, show: o => cutOn(o) && !(o.cut.shape === 'file' && o.cut.fit === 'size'), help: 'How far the cut-out line is from the edge of the design (for Circle / oval: from the oval that just fits the design; for your own shape: the space kept clear around the design inside it).' },
+      { key: 'cut.offX', label: 'Move the shape right', type: 'len', show: o => cutOn(o) && o.cut.shape === 'file', help: 'Moves your shape over the design (a negative number moves it left).' },
+      { key: 'cut.offY', label: 'Move the shape up', type: 'len', show: o => cutOn(o) && o.cut.shape === 'file', help: 'Moves your shape over the design, away from you (a negative number moves it towards you).' },
+      { key: 'cut.holes', label: 'Also cut out the holes in the shape', type: 'check', show: o => cutOn(o) && o.cut.shape === 'file' && o.cut.file?.holes > 0, help: 'Off: only the outside edge of your shape is cut. On: holes inside the shape (like the middle of an O) are cut out too.' },
       { key: 'cut.radius', label: 'Corner radius', type: 'len', min: 0, show: o => cutOn(o) && o.cut.shape === 'round' },
       { key: 'cut.through', label: 'Cut right through the material', type: 'check', show: cutOn, help: 'The cut goes 0.3 mm deeper than the material, so put a spare board under it.' },
       { key: 'cut.depth', label: 'Cut depth', type: 'len', min: 0.1, show: o => cutOn(o) && o.cut.through === false },
@@ -577,7 +584,7 @@ export class RouterWorkspace {
     if (!E.cut?.on) { el.style.display = 'none'; return; }
     const C = cam.cutLayerCam(E, this.device), op = OP_INFO[E.op]?.title || cam.OPERATIONS[E.op] || E.op;
     const bitName = id => cam.TOOL_PRESETS.find(t => t.id === id)?.name || cam.toolLabel(E.tool);
-    const size = E.cut.shape === 'outline' ? `along the shape of the artwork, ${fmtNum(+E.cut.margin || 0, 1)} mm out` : (() => { const b = cam.perimeterPolys(E)[0].pts.reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.max(a[2], p[0]), Math.max(a[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]); return `a ${fmtNum(b[2] - b[0], 1)} × ${fmtNum(b[3] - b[1], 1)} mm ${(cam.CUT_SHAPES[E.cut.shape] || 'rectangle').toLowerCase()}`; })();
+    const size = E.cut.shape === 'outline' ? `along the shape of the artwork, ${fmtNum(+E.cut.margin || 0, 1)} mm out` : (() => { const b = cam.perimeterPolys(E).flatMap(p => p.pts).reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.max(a[2], p[0]), Math.max(a[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]); return E.cut.shape === 'file' ? (E.cut.file ? `your shape (${E.cut.file.name}), ${fmtNum(b[2] - b[0], 1)} × ${fmtNum(b[3] - b[1], 1)} mm` : 'a rectangle until you choose your shape file') : `a ${fmtNum(b[2] - b[0], 1)} × ${fmtNum(b[3] - b[1], 1)} mm ${(cam.CUT_SHAPES[E.cut.shape] || 'rectangle').toLowerCase()}`; })();
     el.style.display = '';
     el.textContent = `Layer 1: ${op} with the ${bitName(E.bit)}. Layer 2: cut out ${size}, ${fmtNum(C.depth, 2)} mm deep in ${C.passCount} passes${C.tabs ? ` with ${Math.round(C.tabCount)} tabs` : ''}, ${C.sameBit ? 'with the same bit, straight after the artwork.' : `with the ${bitName(C.bit)}. Beaver stops after layer 1 so you can change the bit and set Z zero again.`}`
       + (C.tool.type === 'vbit' ? ' ⚠ A V-bit cannot cut straight through: choose a flat end mill for the cut-out.' : '');
@@ -750,6 +757,34 @@ export class RouterWorkspace {
     } catch (e) {
       console.error(e);
       alertDialog('Could not open the file', `${f.name}: ${e.message || e}`);
+    }
+  }
+  /** Your own cut-out shape, from a picture or a drawing: Beaver traces its outline. */
+  async pickCutShape() {
+    const [f] = await openFiles({ title: 'Open your cut-out shape (PNG, SVG…)', filters: OPEN_FILTERS });
+    if (!f) return;
+    try {
+      let F;
+      if (PICTURE_EXT.includes(f.ext)) {
+        const im = await loadImageElement(f.dataURL(mimeOf(f.name)));
+        const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+        const w = Math.max(1, Math.round(im.naturalWidth * k)), hh = Math.max(1, Math.round(im.naturalHeight * k));
+        const c = document.createElement('canvas'); c.width = w; c.height = hh;
+        const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, w, hh);   // see-through parts kept
+        F = cam.cutShapeFromImage(g.getImageData(0, 0, w, hh).data, w, hh, f.name);
+      } else if (f.ext === 'svg' || f.ext === 'dxf') {
+        const r = f.ext === 'svg' ? importSVG(f.text(), { doc: fakeDoc() }) : importDXF(f.text());
+        F = cam.cutShapeFromPolys(vectorSource(f.name, r).polys, f.name);
+      } else throw new Error('Use a picture (PNG, JPG, BMP, GIF, WebP) or a drawing (SVG, DXF).');
+      if (F.error) throw new Error(F.error);
+      const C = this.O.cut;
+      Object.assign(C, { on: true, shape: 'file', file: { name: F.name, aspect: F.aspect, rings: F.rings, outer: F.outer, holes: F.holes }, offX: 0, offY: 0 });
+      C.fileW = Math.round((+this.O.width || 50) + 2 * (+C.margin || 0));
+      toast(`Cut-out shape: ${f.name}, ${F.outer} outline${F.outer === 1 ? '' : 's'}${F.holes ? ` and ${F.holes} hole${F.holes === 1 ? '' : 's'} (cut only if you tick "Also cut out the holes")` : ''}. It is sized to hold the design: change Size to set it yourself.`, 'ok', 9000);
+      this.changed();
+    } catch (e) {
+      console.error(e);
+      alertDialog('Could not use this shape', `${f.name}: ${e.message || e}`);
     }
   }
   async openNc() {
@@ -1067,7 +1102,12 @@ export class RouterWorkspace {
     const NS = 'http://www.w3.org/2000/svg', shape = document.createElementNS(NS, 'svg');
     shape.setAttribute('viewBox', '0 0 40 40'); shape.setAttribute('class', 'rt-lthumb');
     const sh = { rect: '<rect x="5" y="8" width="30" height="24"/>', round: '<rect x="5" y="8" width="30" height="24" rx="7"/>', ellipse: '<ellipse cx="20" cy="20" rx="15" ry="12"/>', outline: '<path d="M8 26 C4 14 14 5 22 9 C30 6 37 14 32 24 C28 34 13 35 8 26 Z"/>' }[O.cut?.shape] || '';
-    shape.innerHTML = `<g fill="none" stroke="#f5a524" stroke-width="2" stroke-dasharray="4 3">${sh}</g>`;
+    const own = O.cut?.shape === 'file' && O.cut.file?.rings?.length ? (() => {
+      const F = O.cut.file, a = F.aspect || 1, bw = a >= 1 ? 30 : 30 * a, bh = a >= 1 ? 30 / a : 30, x0 = (40 - bw) / 2, y0 = (40 - bh) / 2;
+      const d = F.rings.filter(r => O.cut.holes || !r.hole).map(r => 'M' + r.pts.map(([u, v]) => `${(x0 + u * bw).toFixed(1)},${(y0 + (1 - v) * bh).toFixed(1)}`).join('L') + 'Z').join('');
+      return `<path d="${d}" fill-rule="evenodd"/>`;
+    })() : '';
+    shape.innerHTML = `<g fill="none" stroke="#f5a524" stroke-width="2" stroke-dasharray="4 3">${own || sh}</g>`;
     const goTo = n => { const st = this.left.querySelectorAll('.rt-step')[n - 1]; st?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
     const row = (n, on, title, sub, secs, pic, toggle, step) => {
       const cb = h('input', { type: 'checkbox', title: on ? 'This layer is carved: untick to leave it out' : 'This layer is left out: tick to carve it' });
@@ -1083,7 +1123,7 @@ export class RouterWorkspace {
     el.replaceChildren(
       h('div', { class: 'rt-stack-head' }, h('b', {}, 'Layers'), h('small', { class: 'muted' }, parts ? 'two bits: one layer at a time' : artOn && cutOn ? 'carved together, top first' : '')),
       row(1, artOn, 'Artwork', `${opTitle} · ${bit(E.tool)} · ${fmtNum(Math.abs(+E.depth || 0), 2)} mm`, T.art, thumb, v => { O.artOn = v; this.changed(); }, 4),
-      row(2, cutOn, 'Cut out', cutOn ? `${cam.CUT_SHAPES[O.cut.shape] || 'Rectangle'}, ${fmtNum(+O.cut.margin || 0, 1)} mm out · ${bit(CO.tool)} · ${fmtNum(CO.depth, 2)} mm${CO.tabs ? ', tabs' : ''}` : 'Tick to cut the piece out after the artwork', T.cut, shape, v => { O.cut.on = v; this.changed(); }, 6));
+      row(2, cutOn, 'Cut out', cutOn ? `${O.cut.shape === 'file' ? (O.cut.file ? O.cut.file.name : 'your shape: choose its file') : `${cam.CUT_SHAPES[O.cut.shape] || 'Rectangle'}, ${fmtNum(+O.cut.margin || 0, 1)} mm out`} · ${bit(CO.tool)} · ${fmtNum(CO.depth, 2)} mm${CO.tabs ? ', tabs' : ''}` : 'Tick to cut the piece out after the artwork', T.cut, shape, v => { O.cut.on = v; this.changed(); }, 6));
     // what Carve does, and what to do first
     const p = parts ? parts[this.partIdx || 0] : null;
     this.carveBtn.querySelector('span').textContent = p ? ` Carve layer ${p.n}` : ' Carve';

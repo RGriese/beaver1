@@ -805,3 +805,50 @@ test('preview: the material is carved with each layer\'s own bit', () => {
   two.run(tp, 3); two.run(tp, tp.n);
   assert.ok(Math.abs(two.heightAt(31.2, 10) + 1) < 0.05 && two.tool === flat, 'running it again from the start changes the bit at the same place');
 });
+
+test('cut-out layer: your own shape from a drawing or a picture', async () => {
+  const pip = (x, y, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [xi, yi] = pts[i], [xj, yj] = pts[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+  const box = ps => ps.flatMap(p => p.pts).reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.max(a[2], p[0]), Math.max(a[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]);
+  // a heart from a drawing
+  const heart = Array.from({ length: 240 }, (_, k) => { const t = k / 240 * 2 * Math.PI; return [16 * Math.sin(t) ** 3, 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)]; });
+  const F = cam.cutShapeFromPolys([{ closed: true, pts: heart }, { closed: true, pts: [[40, 40], [40.2, 40], [40.2, 40.2]] }], 'heart.svg');
+  assert.equal(F.outer, 1, 'specks are dropped');
+  assert.ok(Math.abs(F.aspect - 32 / 28.9) < 0.03 && F.rings[0].pts.every(([u, v]) => u >= -1e-9 && u <= 1 + 1e-9 && v >= -1e-9 && v <= 1 + 1e-9), 'outline in a unit box, with its proportions');
+  const O = job({ width: 40, height: 30, cut: { ...cam.defaultCut(), on: true, shape: 'file', file: F, margin: 3 } });
+  // big enough to hold the design and the margin, at the best spot in the heart
+  const P = cam.perimeterPolys(O);
+  for (const [x, y] of [[-3, -3], [43, -3], [43, 33], [-3, 33], [20, 15], [20, -3], [-3, 15]]) assert.ok(pip(x, y, P[0].pts), `the design and margin are inside the heart (${x}, ${y})`);
+  const b = box(P), area = (b[2] - b[0]) * (b[3] - b[1]);
+  const centred = (() => { const s0 = Math.max(46 / F.aspect, 36); let s = s0; const inside = s => [[-23, -18], [23, -18], [23, 18], [-23, 18]].every(([x, y]) => pip(x / (s * F.aspect) + 0.5, y / s + 0.5, F.rings[0].pts)); while (!inside(s)) s *= 1.01; return s * s * F.aspect; })();
+  assert.ok(area < centred * 0.85, 'smaller than with the design in the middle of the heart\'s box');
+  // stretched, set width, moved
+  assert.deepEqual(box(cam.perimeterPolys({ ...O, cut: { ...O.cut, fit: 'stretch' } })).map(v => Math.round(v * 100) / 100), [-3, -3, 43, 33]);
+  const sz = box(cam.perimeterPolys({ ...O, cut: { ...O.cut, fit: 'size', fileW: 80 } }));
+  assert.ok(Math.abs(sz[2] - sz[0] - 80) < 1e-6 && Math.abs((sz[3] - sz[1]) - 80 / F.aspect) < 1e-6, 'set width, height in proportion');
+  const mv = box(cam.perimeterPolys({ ...O, cut: { ...O.cut, fit: 'stretch', offX: 5, offY: -2 } }));
+  assert.deepEqual(mv.map(v => Math.round(v * 100) / 100), [2, -5, 48, 31], 'moved right and towards you');
+  // a picture: the solid part of a see-through PNG, with a hole that is cut only when asked
+  const w = 120, h = 90, rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, inRect = x >= 10 && x < 110 && y >= 10 && y < 80, inHole = Math.hypot(x - 60, y - 45) < 12; rgba.set([255, 220, 0, inRect && !inHole ? 255 : 0], i); }
+  const I = cam.cutShapeFromImage(rgba, w, h, 'plate.png');
+  assert.ok(I.outer === 1 && I.holes === 1 && Math.abs(I.aspect - 100 / 70) < 0.02, 'a light-coloured shape on a see-through background');
+  const plate = { ...O, op: 'outline', depth: 0.5, thickness: 6, stockW: 300, stockH: 300, placeX: 100, placeY: 100, cut: { ...O.cut, file: I, fit: 'size', fileW: 100 } };
+  assert.equal(cam.perimeterPolys(plate).length, 1, 'only the outside edge');
+  assert.equal(cam.perimeterPolys({ ...plate, cut: { ...plate.cut, holes: true } }).length, 2, 'and the hole when asked');
+  // a dark shape on white, and a white shape on black, read the same way
+  const dark = new Uint8ClampedArray(w * h * 4).fill(255), light = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, inside = Math.hypot((x - 60) / 50, (y - 45) / 35) < 1; dark.set(inside ? [20, 20, 20, 255] : [255, 255, 255, 255], i); light.set(inside ? [255, 255, 255, 255] : [0, 0, 0, 255], i); }
+  const D = cam.cutShapeFromImage(dark, w, h), L = cam.cutShapeFromImage(light, w, h);
+  assert.ok(D.outer === 1 && L.outer === 1 && Math.abs(D.aspect - 100 / 70) < 0.03 && Math.abs(L.aspect - D.aspect) < 0.03, 'an oval either way');
+  assert.match(cam.cutShapeFromPolys([{ closed: false, pts: [[0, 0], [10, 0]] }]).error, /no closed outline/);
+  assert.equal(cam.cutShapeFromPolys([{ closed: false, pts: [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0.02]] }]).outer, 1, 'lines that join up make an outline');
+  // the job: the cut follows the heart, outside the line, after the artwork
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [35, 5], [35, 25], [5, 25]] }] }, { ...O, op: 'outline', depth: 0.5, tool: cam.toolFromPreset('flat-3175'), bit: 'flat-3175', thickness: 6, stockW: 200, stockH: 200, placeX: 60, placeY: 60 }, device, { name: 'h' });
+  checkProgram(r.gcode, r.cut.O);
+  const deep = r.cut.chains.flatMap(c => c.pts).filter(p => p[2] < -6);
+  assert.ok(deep.length > 50 && deep.every(([x, y]) => !pip(x, y, P[0].pts)), 'the bit runs outside the heart');
+  assert.ok(!r.warnings.some(x => /runs through the carving|past the edge|choose the file/.test(x)), r.warnings.join(' '));
+  // no file yet: a rectangle, and a note to choose one
+  const nf = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [35, 5], [35, 25], [5, 25]] }] }, { ...O, op: 'outline', depth: 0.5, stockW: 200, stockH: 200, placeX: 60, placeY: 60, cut: { ...O.cut, file: null } }, device, { name: 'h' });
+  assert.ok(nf.warnings.some(x => /choose the file with your shape/.test(x)));
+});
