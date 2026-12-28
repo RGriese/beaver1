@@ -738,3 +738,70 @@ test('drawings: each colour is a layer with its own depth, filled, filled with a
   const r1 = await cam.buildRouterJob({ polys, layers }, { ...O, layerModes: ['both', 'fill', 'fill'] }, device, { name: 'd' });
   assert.ok(r1.warnings.some(w => /Green has no closed shapes/.test(w)), 'a fill on lines only is reported');
 });
+
+test('cut-out layer: after the artwork the piece is cut out along a perimeter, with the same bit or a second program for another bit', async () => {
+  const rect = (x0, y0, x1, y1) => ({ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const art = [rect(10, 10, 50, 35)];
+  const flat = cam.toolFromPreset('flat-3175'), R = 3.175 / 2;
+  const cut = { ...cam.defaultCut(), on: true, shape: 'rect', margin: 5, tabs: true, tabCount: 4, tabWidth: 6, tabHeight: 1.5 };
+  // same bit: one program, the cut-out at the end
+  const P = job({ op: 'pocket', depth: 2, passDepth: 1, tool: flat, bit: 'flat-3175', thickness: 6, cut, stockW: 100, stockH: 75 });
+  const r = await cam.buildRouterJob({ polys: art }, P, device, { name: 'sq' });
+  checkProgram(r.gcode, P);
+  assert.ok(r.cut && r.cut.same && !r.cutGcode, 'one program with the same bit');
+  assert.ok(/Then layer 2: cut out the perimeter, 6\.3 mm deep/.test(r.gcode), 'the header says what layer 2 does');
+  const cc = r.cut.chains, pts = cc.flatMap(c => c.pts);
+  assert.ok(r.chains.slice(-cc.length).every((c, k) => c === cc[k]), 'the cut-out comes after the artwork');
+  assert.ok(Math.abs(Math.min(...pts.map(p => p[2])) + 6.3) < 1e-9, 'through the material, 0.3 mm into the board below');
+  assert.ok(Math.abs(Math.min(...pts.map(p => p[0])) - (-5 - R)) < 0.02 && Math.abs(Math.max(...pts.map(p => p[0])) - (65 + R)) < 0.02, 'outside the line, so the piece keeps its size');
+  const last = pts.filter(p => p[2] < -6.2), atTab = pts.filter(p => Math.abs(p[2] + 4.8) < 1e-6);
+  assert.ok(last.length > 0 && atTab.length >= 8, 'tabs stand 1.5 mm high at the bottom');
+  assert.equal(new Set(pts.filter(p => p[2] < -0.01 && Math.abs(p[2] + 4.8) > 1e-6).map(p => p[2].toFixed(2))).size, r.cut.O.passCount, 'one level per pass');
+  // another bit: two programs
+  const v60 = cam.toolFromPreset('v60');
+  const V = job({ op: 'vcarve', depth: 1, passDepth: 1, tool: v60, bit: 'v60', thickness: 6, cut: { ...cut, bit: 'flat-3175' }, stepover: 15 });
+  const vr = await cam.buildRouterJob({ polys: art }, V, device, { name: 'sq' });
+  assert.ok(vr.cut && !vr.cut.same && typeof vr.cutGcode === 'string', 'a second program for the second bit');
+  checkProgram(vr.gcode, V); checkProgram(vr.cutGcode, vr.cut.O);
+  assert.ok(!vr.chains.includes(vr.cut.chains[0]) && Math.min(...vr.chains.flatMap(c => c.pts).map(p => p[2])) > -1.01, 'layer 1 is only the artwork');
+  assert.ok(/Layer 2 of 2: cut out the perimeter/.test(vr.cutGcode) && /Put in this bit: .*3\.175/.test(vr.cutGcode) && /Layer 1 of 2/.test(vr.gcode), 'each program says which layer and bit it is');
+  const ms = cam.materialSettings(V.material, flat, device);
+  assert.ok(vr.cutGcode.includes(`F${Math.round(ms.feed)}`), 'the cut-out runs at the speeds for its own bit');
+  // the shapes: rounded rectangle, circle / oval, around the artwork
+  const O2 = job({ width: 40, height: 20, cut: { ...cut, margin: 5 } });
+  const box = ps => ps.flatMap(p => p.pts).reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.max(a[2], p[0]), Math.max(a[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]);
+  const rr = cam.perimeterPolys({ ...O2, cut: { ...O2.cut, shape: 'round', radius: 6 } });
+  assert.deepEqual(box(rr).map(v => Math.round(v * 100) / 100), [-5, -5, 45, 25], 'rounded rectangle: the design plus the margin');
+  assert.ok(rr[0].pts.every(([x, y]) => !(x < -5 + 6 - 1e-6 && y < -5 + 6 - 1e-6) || Math.hypot(x - 1, y - 1) <= 6 + 1e-6), 'rounded corners');
+  const el = cam.perimeterPolys({ ...O2, cut: { ...O2.cut, shape: 'ellipse' } })[0].pts;
+  assert.ok(el.every(([x, y]) => Math.abs(((x - 20) / 25) ** 2 + ((y - 10) / 15) ** 2 - 1) < 1e-9), 'oval: the oval that fits the design, plus the margin');
+  const disc = { closed: true, pts: Array.from({ length: 90 }, (_, k) => [20 + 8 * Math.cos(k * Math.PI / 45), 10 + 8 * Math.sin(k * Math.PI / 45)]) };
+  const ol = cam.perimeterPolys({ ...O2, cut: { ...O2.cut, shape: 'outline', margin: 3 } }, [disc]);
+  assert.ok(ol.length === 1 && ol[0].pts.every(([x, y]) => Math.abs(Math.hypot(x - 20, y - 10) - 11) < 0.05), 'around the artwork: its outline, 3 mm out');
+  // what to look out for
+  const warn = async (over, polys = art) => (await cam.buildRouterJob({ polys }, { ...P, ...over, cut: { ...cut, ...over.cut } }, device, { name: 'w' })).warnings.join(' ');
+  assert.match(await warn({ cut: { margin: 0, shape: 'ellipse' } }, [rect(0, 0, 60, 45)]), /runs through the carving/);
+  assert.match(await warn({ placeX: 2, cut: { margin: 5 } }), /past the edge of the material/);
+  assert.match(await warn({ tool: v60, bit: 'v60', op: 'outline', depth: 0.5, cut: {} }), /V-bit cannot cut straight down/);
+  assert.doesNotMatch(await warn({ cut: {} }), /runs through the carving|past the edge/);
+  // the layer list: the artwork switched off leaves only the cut-out, with its own bit, in one program
+  const only = await cam.buildRouterJob({ polys: art }, { ...V, artOn: false }, device, { name: 'sq' });
+  checkProgram(only.gcode, only.cut.O);
+  assert.ok(!only.cutGcode && only.cut.only && only.chains.length === only.cut.chains.length, 'one program with only the cut-out');
+  assert.ok(only.gcode.includes(`F${Math.round(ms.feed)}`) && /Layer 2 only/.test(only.gcode), 'at the cut-out bit\'s speeds');
+  const none = await cam.buildRouterJob({ polys: art }, { ...V, artOn: false, cut: { ...cut, on: false } }, device, { name: 'sq' });
+  assert.ok(!none.chains.length && none.warnings.some(w => /Every layer is switched off/.test(w)), 'both layers off: nothing to cut, and a warning');
+});
+
+test('preview: the material is carved with each layer\'s own bit', () => {
+  const tp = parseToolpath('G21\nG90\nG0 X10 Y10\nG1 Z-1 F100\nG1 Z1\nG0 X30 Y10\nG1 Z-1\nG1 Z1\n');
+  const at = [...tp.x].findIndex((x, i) => i > 0 && x === 30);
+  const box = { x0: 0, y0: 0, x1: 40, y1: 20, top: 0, bottom: -5 };
+  const vbit = { type: 'vbit', dia: 6, angle: 60, tip: 0 }, flat = { type: 'flat', dia: 3 };
+  const one = new StockSim(box, vbit, { maxCells: 200000 }); one.run(tp, tp.n);
+  const two = new StockSim(box, vbit, { maxCells: 200000 }); two.setToolChanges([{ at, tool: flat }]); two.run(tp, tp.n);
+  assert.ok(one.heightAt(31.2, 10) > -0.5 && Math.abs(two.heightAt(31.2, 10) + 1) < 0.05, 'the second hole is flat-bottomed, cut by the flat bit');
+  assert.ok(Math.abs(one.heightAt(11.2, 10) - two.heightAt(11.2, 10)) < 1e-6, 'the first hole is cut by the V-bit in both');
+  two.run(tp, 3); two.run(tp, tp.n);
+  assert.ok(Math.abs(two.heightAt(31.2, 10) + 1) < 0.05 && two.tool === flat, 'running it again from the start changes the bit at the same place');
+});

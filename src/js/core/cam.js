@@ -209,6 +209,8 @@ export function defaultCam() {
     edgePass: true,                     // carve out / colour layers in lines: one pass around the edges at the end
     direction: 'conventional',          // conventional | climb
     tabs: true, tabCount: 4, tabWidth: 4, tabHeight: 1.5,
+    artOn: true,                        // layer 1, the artwork, is carved (switch it off to run only the cut-out)
+    cut: defaultCut(),                  // the cut-out layer: cut the perimeter out of the material after the artwork
     // feeds & speeds (AtomStack C4 Pro: 200 W, 12 000 rpm spindle)
     rpm: 10000, feed: 600, plunge: 150, safeZ: 5, spinup: 3,
   };
@@ -1249,6 +1251,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   else L.push(O.op === 'relief' ? `(Roughing step-down ${fmt(+O.passDepth || 0)} mm, then one finishing pass)` : `(${depthLevels(O.depth, O.passDepth).length} passes, ${fmt(+O.passDepth || Math.abs(O.depth))} mm deep each)`);
   L.push(`(X0 Y0 = ${ascii(ORIGINS[O.origin] || ORIGINS.material)}. Z0 = top of material.)`);
   if (meta.estimate) L.push(`(Estimated time ${ascii(meta.estimate)})`);
+  for (const n of meta.notes || []) L.push(`(${ascii(n)})`);
   const mode = spindleMode(device);
   if (mode === 'hand') L.push(`(Spindle: switch it on by hand before starting, ${Math.round(rpm)} rpm)`);
   L.push('G21', 'G90', 'G17', 'G94');
@@ -1445,9 +1448,88 @@ export async function layersToolpath(src, O, onProgress) {
   return { chains, warnings };
 }
 
+// ---------------------------------------------------------------- the cut-out layer
+// Like a second layer in a laser program: after the artwork, the bit cuts the piece out of the material along a
+// perimeter (a rectangle, rounded rectangle, circle or oval, or the shape of the artwork), outside the line, with
+// holding tabs. With the same bit it is the end of the same program; with another bit it is a second program,
+// run after the bit is changed and Z zero is set again.
+export const CUT_SHAPES = { rect: 'Rectangle', round: 'Rounded rectangle', ellipse: 'Circle / oval', outline: 'Around the artwork' };
+export function defaultCut() {
+  return { on: false, shape: 'rect', margin: 5, radius: 6, through: true, depth: 3, bit: 'same', tabs: true, tabCount: 4, tabWidth: 6, tabHeight: 1.5 };
+}
+/** A bit from the list, with the user's own measurements of it. */
+export function toolFromPreset(id, sizes = {}) {
+  const t = TOOL_PRESETS.find(p => p.id === id); if (!t) return null;
+  const my = sizes[id] || {};
+  return { type: t.type, dia: my.dia || t.dia, angle: my.angle || t.angle || 60, tip: my.tip ?? t.tip ?? 0, flutes: my.flutes || t.flutes || 2, diamond: !!t.diamond };
+}
+/** How deep the cut-out goes: through the material (0.3 mm into the board under it), or the depth chosen. */
+export const cutDepth = O => (O.cut?.through !== false ? Math.round((Math.abs(+O.thickness || 0) + 0.3) * 100) / 100 : Math.abs(+O.cut?.depth || 0));
+/** The settings the cut-out layer is cut with: its bit, that bit's speeds, its depth in safe passes, its tabs. */
+export function cutLayerCam(O, device = {}) {
+  const C = O.cut || {}, same = !C.bit || C.bit === 'same' || C.bit === O.bit;
+  const tool = same ? O.tool : (toolFromPreset(C.bit, O.bitSizes) || O.tool);
+  let { feed, plunge, rpm } = O, pass = +O.safePassDepth || +O.passDepth || 1;
+  if (!same) { const m = materialSettings(O.material, tool, device); feed = m.feed; plunge = m.plunge; rpm = m.rpm; pass = m.passDepth; }
+  const depth = cutDepth(O), passes = Math.max(1, Math.ceil(depth / Math.max(0.05, pass) - 1e-9));
+  return { ...O, op: 'outside', tool, bit: same ? O.bit : C.bit, sameBit: same, feed, plunge, rpm, depth, topDepth: 0, passDepth: depth / passes, passCount: passes,
+    tabs: C.tabs !== false, tabCount: C.tabCount ?? 4, tabWidth: C.tabWidth ?? 6, tabHeight: Math.min(+C.tabHeight || 1.5, depth), direction: O.direction };
+}
+/** The perimeter line, in the design's coordinates (0…width, 0…height): the piece is cut out along it. */
+export function perimeterPolys(O, artPolys = []) {
+  const C = O.cut || {}, W = +O.width || 0, H = +O.height || 0, m = Math.max(0, +C.margin || 0);
+  const x0 = -m, y0 = -m, x1 = W + m, y1 = H + m;
+  const rect = () => [{ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] }];
+  if (C.shape === 'ellipse') {
+    const cx = W / 2, cy = H / 2, a = W / 2 + m, b = H / 2 + m, n = Math.max(72, Math.ceil(Math.PI * (a + b) / 0.4));
+    return [{ closed: true, pts: Array.from({ length: n }, (_, k) => [cx + a * Math.cos(2 * Math.PI * k / n), cy + b * Math.sin(2 * Math.PI * k / n)]) }];
+  }
+  if (C.shape === 'round') {
+    const r = Math.min(Math.max(0, +C.radius || 0), (x1 - x0) / 2, (y1 - y0) / 2);
+    if (r < 0.01) return rect();
+    const seg = Math.max(4, Math.ceil(r * Math.PI / 2 / 0.3)), pts = [];
+    for (const [cx, cy, a0] of [[x1 - r, y0 + r, -90], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, 90], [x0 + r, y0 + r, 180]])
+      for (let k = 0; k <= seg; k++) { const a = (a0 + 90 * k / seg) * Math.PI / 180; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+    return [{ closed: true, pts }];
+  }
+  if (C.shape === 'outline') {
+    const closed = artPolys.filter(p => p.closed && p.pts.length > 2);
+    if (closed.length) {
+      const outer = boolean(closed, [], 'union', 'evenodd').filter(p => areaOf(p.pts) > 0);
+      const grown = boolean(offsetPolys(outer, Math.max(m, 0.05), 'round'), [], 'union', 'nonzero').filter(p => areaOf(p.pts) > 0);
+      if (grown.length) return grown;
+    }
+  }
+  return rect();
+}
+/** The cut-out layer's chains and settings, with what to look out for. */
+export function cutLayerToolpath(O, device, artPolys, artChains = []) {
+  const CO = cutLayerCam(O, device), C = O.cut || {}, warnings = [];
+  if (C.shape === 'outline' && !artPolys.some(p => p.closed && p.pts.length > 2)) warnings.push('Cut-out layer: the artwork has no closed shapes to go around, so the cut-out is a rectangle.');
+  const polys = perimeterPolys(O, C.shape === 'outline' ? artPolys : []);
+  const r = vectorToolpath(polys, CO);
+  for (const w of r.warnings) if (!/^Holding tabs/.test(w)) warnings.push('Cut-out layer: ' + w);
+  if (CO.tool.type === 'vbit') warnings.push('Cut-out layer: a V-bit cannot cut straight down through the material. Choose a flat end mill for the cut-out layer.');
+  // inside the material?
+  const R = (+CO.tool.dia || 0) / 2, b = bbox(polys.flatMap(p => p.pts));
+  const px = +O.placeX || 0, py = +O.placeY || 0, sw = +O.stockW || Infinity, sh = +O.stockH || Infinity;
+  if (px + b[0] - R < -0.01 || py + b[1] - R < -0.01 || px + b[2] + R > sw + 0.01 || py + b[3] + R > sh + 0.01) warnings.push('Cut-out layer: the cut-out goes past the edge of the material. Make the margin smaller or move the design.');
+  // clear of the carving? (a sample of the artwork's cuts, at least a bit radius inside the line)
+  const inner = offsetPolys(polys, -R, 'round');
+  const cuts = []; for (const c of artChains) for (const p of c.pts) if (p[2] < -0.05) cuts.push(p);
+  const every = Math.max(1, Math.floor(cuts.length / 20000));
+  let through = 0;
+  for (let k = 0; k < cuts.length; k += every) if (!inner.some(q => pointInPoly(cuts[k][0], cuts[k][1], q.pts))) through++;
+  if (through) warnings.push('Cut-out layer: the cut-out line runs through the carving. Make the margin bigger.');
+  if (C.through !== false) warnings.push(`Cut-out layer: cuts ${fmtN(CO.depth)} mm deep, 0.3 mm below the material, in ${CO.passCount} passes${CO.tabs && CO.tabCount > 0 ? `, leaving ${Math.round(CO.tabCount)} tabs ${fmtN(CO.tabWidth)} mm wide and ${fmtN(CO.tabHeight)} mm high to hold the piece` : ''}. Put a spare board under the material.`);
+  return { chains: r.chains, warnings, CO, polys };
+}
+const fmtN = v => String(Math.round(v * 100) / 100);
+
 export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
   let res;
-  if (O.op !== 'photo' && cutInLines(O)) res = await lineCarving(src, O, onProgress);
+  if (O.artOn === false) res = { chains: [], warnings: [] };        // layer 1 switched off
+  else if (O.op !== 'photo' && cutInLines(O)) res = await lineCarving(src, O, onProgress);
   else if (O.op === 'layers') res = await layersToolpath(src, O, onProgress);
   else if (O.op === 'vcarve') {
     const polys = src.polys ? src.polys : traceSource(src, O);
@@ -1462,6 +1544,32 @@ export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
     res = vectorToolpath(polys, O);
     res.polys = polys;
   }
-  const g = routerGcode(res.chains, O, device, meta);
-  return { ...res, gcode: g.text, lines: g.lines };
+  // the cut-out layer, after the artwork
+  if (O.cut?.on) {
+    onProgress && onProgress(0.95, 'Cut-out layer…'); await tick();
+    const art = O.cut.shape === 'outline' ? (src.polys || res.polys || (src.gray ? traceSource(src, O) : [])) : [];
+    const c = cutLayerToolpath(O, device, art, res.chains);
+    res.warnings = [...(res.warnings || []), ...c.warnings];
+    const only = O.artOn === false;                                   // only the cut-out: one program, with its own bit
+    res.cut = { O: c.CO, polys: c.polys, chains: c.chains, same: c.CO.sameBit || only, only };
+    if (only) { res.chains = c.chains; res.mainO = c.CO; }
+    else if (c.CO.sameBit) res.chains = [...res.chains, ...c.chains];
+  } else if (O.artOn === false) res.warnings.push('Every layer is switched off, so nothing is cut. Tick a layer under Layers.');
+  const g = routerGcode(res.chains, res.mainO || O, device, { ...meta, notes: [...(meta.notes || []), ...cutNotes(res.cut)] });
+  const out = { ...res, gcode: g.text, lines: g.lines };
+  if (res.cut && !res.cut.same) out.cutGcode = cutLayerGcode(res.cut, device, meta).text;
+  return out;
+}
+/** The header lines that tell what the cut-out layer does. */
+export function cutNotes(cut) {
+  if (!cut) return [];
+  const t = cut.O;
+  if (cut.only) return ['Layer 2 only: cut out the perimeter (layer 1, the artwork, is switched off)'];
+  return cut.same
+    ? [`Then layer 2: cut out the perimeter, ${fmtN(t.depth)} mm deep in ${t.passCount} passes, with the same bit`]
+    : ['Layer 1 of 2: the artwork. Layer 2, the cut-out, is a separate program for another bit'];
+}
+/** The cut-out layer as its own program, for its own bit. */
+export function cutLayerGcode(cut, device, meta = {}) {
+  return routerGcode(cut.chains, cut.O, device, { ...meta, name: (meta.name || 'job') + ' - cut out', notes: ['Layer 2 of 2: cut out the perimeter', `Put in this bit: ${toolLabel(cut.O.tool)}. Set Z zero on the top of the material with it before starting`] });
 }

@@ -70,6 +70,7 @@ export class Viewer3D {
     this.carveDepth = Math.max(0.3, Math.min(this.stock.top - this.stock.bottom, this.stock.top - Math.min(0, tp.cutBounds.minZ)));
     // up to 2.5 million cells: 300 dpi (0.085 mm) on a piece up to about 150 x 140 mm
     this.sim = new StockSim(this.stock, job.tool, { maxCells: 2.5e6 });
+    if (job.toolChanges?.length) this.sim.setToolChanges(job.toolChanges);   // a second bit for a later layer
     this.buildStock();
     this.buildTool(job.tool);
     this.setIndex(tp.n, { full: true });

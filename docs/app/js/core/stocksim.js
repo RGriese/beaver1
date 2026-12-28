@@ -33,7 +33,9 @@ export class StockSim {
     }
     this.spans = { n: dj.length, dj: Int32Array.from(dj), a: Int32Array.from(a), b: Int32Array.from(b), off: Int32Array.from(off), h: Float32Array.from(hs) };
   }
-  reset() { this.h.fill(this.box.top); this.done = 0; this.dirty = true; this.minTouched = this.box.top; this.full = true; this.clearDirty(); }
+  /** A job with more than one bit: changes = [{ at: move index where the bit is changed, tool }]. */
+  setToolChanges(changes = []) { this.tool0 = this.tool; this.toolChanges = changes.filter(c => c && c.tool && c.at > 0).sort((a, b) => a.at - b.at); this.reset(); }
+  reset() { if (this.tool0 && this.tool !== this.tool0) this.setTool(this.tool0); this.h.fill(this.box.top); this.done = 0; this.dirty = true; this.minTouched = this.box.top; this.full = true; this.clearDirty(); }
   /** Rows changed since the last clearDirty() (for cheap partial mesh updates); `full` means everything. */
   clearDirty() { this.dj0 = Infinity; this.dj1 = -Infinity; this.dirty = false; }
 
@@ -44,11 +46,16 @@ export class StockSim {
   run(tp, to, budgetMs = Infinity) {
     const end = Math.min(to, tp.n);
     if (end < this.done) this.reset();
-    const { cols, rows, h, dx, dy, box } = this, K = this.kernel, SP = this.spans;
+    const { cols, rows, h, dx, dy, box } = this;
+    let K = this.kernel, SP = this.spans;
+    const changes = this.toolChanges || [];
+    let ck = 0; while (ck < changes.length && changes[ck].at <= Math.max(1, this.done) && this.tool === changes[ck].tool) ck++;
+    let nextAt = ck < changes.length ? changes[ck].at : Infinity;
     const step = Math.min(dx, dy) * 0.5;
     const top = box.top, t0 = budgetMs < Infinity ? performance.now() : 0;
     let i = Math.max(1, this.done);
     for (; i < end; i++) {
+      if (i >= nextAt) { this.setTool(changes[ck].tool); K = this.kernel; SP = this.spans; ck++; nextAt = ck < changes.length ? changes[ck].at : Infinity; }
       if (t0 && (i & 63) === 0 && performance.now() - t0 > budgetMs) break;
       if (tp.kind[i] === 0) continue; // rapids are assumed clear of the material
       const x0 = tp.x[i - 1], y0 = tp.y[i - 1], z0 = tp.z[i - 1], x1 = tp.x[i], y1 = tp.y[i], z1 = tp.z[i];

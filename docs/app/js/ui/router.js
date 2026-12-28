@@ -180,7 +180,7 @@ export class RouterWorkspace {
       { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve' && !cam.inLines(o), help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
-      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' || o.op === 'vcarve' ? [[5, 'Finest (slowest)'], [8, 'Fine'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => o.op !== 'photo' && (o.op !== 'vcarve' || cam.inLines(o)) && !(o.op === 'relief' && o.hires), help: 'How far apart the lines are, as a share of the bit width. Closer lines carve finer detail but take longer.' },
+      { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' || o.op === 'vcarve' ? [[5, 'Finest (slowest)'], [8, 'Fine'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => ['relief', 'vcarve', 'pocket', 'layers'].includes(o.op) && (o.op !== 'vcarve' || cam.inLines(o)) && !(o.op === 'relief' && o.hires), help: 'How far apart the lines are, as a share of the bit width. Closer lines carve finer detail but take longer.' },
       { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
@@ -219,6 +219,24 @@ export class RouterWorkspace {
       { key: 'origin', label: 'X0 Y0 is at', type: 'select', options: cam.ORIGINS },
     ], O, { prefs: app.prefs, onChange: k => { if (k === 'order' && O.op === 'vcarve') O.stepover = cam.inLines(O) ? 8 : 40; this.changed(); } });
     this.forms.push(this.advForm);
+    // layer 2: cut the piece out of the material along a perimeter, after the artwork (like a second layer in a laser program)
+    const cutBits = { same: 'Same bit as the artwork', ...Object.fromEntries(cam.TOOL_PRESETS.filter(t => t.type !== 'vbit').map(t => [t.id, t.name])) };
+    const cutOn = o => !!o.cut?.on;
+    this.cutForm = form([
+      { key: 'cut.on', label: 'Layer 2: cut the piece out', type: 'check', help: 'After the artwork, the bit cuts the piece out of the material along a perimeter around it, outside the line, so the piece keeps its full size.' },
+      { key: 'cut.shape', label: 'Shape', type: 'select', options: cam.CUT_SHAPES, show: cutOn },
+      { key: 'cut.margin', label: 'Margin around the artwork', type: 'len', min: 0, show: cutOn, help: 'How far the cut-out line is from the edge of the design (for Circle / oval: from the oval that just fits the design).' },
+      { key: 'cut.radius', label: 'Corner radius', type: 'len', min: 0, show: o => cutOn(o) && o.cut.shape === 'round' },
+      { key: 'cut.through', label: 'Cut right through the material', type: 'check', show: cutOn, help: 'The cut goes 0.3 mm deeper than the material, so put a spare board under it.' },
+      { key: 'cut.depth', label: 'Cut depth', type: 'len', min: 0.1, show: o => cutOn(o) && o.cut.through === false },
+      { key: 'cut.bit', label: 'Bit for the cut-out', type: 'select', options: cutBits, show: cutOn, help: 'A flat end mill cuts straight walls. With another bit than the artwork\'s, Beaver stops after the artwork so you can change the bit and set Z zero again.' },
+      { key: 'cut.tabs', label: 'Holding tabs', type: 'check', show: cutOn, help: 'Small bridges left at the bottom of the cut keep the piece from coming loose and catching the bit. Cut them with a knife afterwards.' },
+      { key: 'cut.tabCount', label: 'Number of tabs', type: 'number', int: true, min: 1, max: 24, show: o => cutOn(o) && o.cut.tabs !== false },
+      { key: 'cut.tabWidth', label: 'Tab width', type: 'len', min: 1, show: o => cutOn(o) && o.cut.tabs !== false },
+      { key: 'cut.tabHeight', label: 'Tab height', type: 'len', min: 0.2, show: o => cutOn(o) && o.cut.tabs !== false },
+    ], O, { prefs: app.prefs, onChange: () => this.changed() });
+    this.forms.push(this.cutForm);
+    this.cutNote = h('div', { class: 'rt-passes', style: 'display:none' });
     const fold = (title, body, open = false) => { const d = h('details', { class: 'rt-fold' }, h('summary', {}, title), body); d.open = open; return d; };
     this.left.replaceChildren(
       step(1, 'Material', matForm, this.matTip, this.bedMap),
@@ -226,6 +244,7 @@ export class RouterWorkspace {
       step(3, 'Picture', this.thumb, this.picTools, this.colorForm, this.srcInfo),
       step(4, 'What to carve', this.quickBtns, this.quickPanel, this.moreOps = h('details', { class: 'rt-fold rt-more' }, h('summary', {}, 'More carving types'), this.opCards), this.opNote = h('div', { class: 'rt-passes', style: 'display:none' }), this.layerPanel = h('div', { class: 'rt-layers', style: 'display:none' })),
       step(5, 'Size and depth', this.sizeForm, this.passNote = h('div', { class: 'rt-passes' })),
+      step(6, 'Cut out (layer 2)', this.cutForm, this.cutNote),
       fold('Picture adjustments', this.adjForm),
       fold('Advanced settings', this.advForm),
     );
@@ -308,6 +327,12 @@ export class RouterWorkspace {
     this.spOff = b('stop', 'Off', () => ctl.spindle(false));
     // job
     this.carveBtn = b('play', 'Carve', () => this.carve(), 'Start carving now (set X/Y/Z zero first)', 'go big');
+    // the layers, stacked like a laser program's layer list: tick to carve a layer, click one to carve it next
+    this.layerStack = h('div', { class: 'rt-stack', style: 'display:none' });
+    this.partNote = h('div', { class: 'rt-passes rt-partnote', style: 'display:none' });
+    // copies: after a carve the head can go back to where it started, ready for the next piece
+    this.againBtn = b('undo', 'Back to start', () => this.backToStart(), 'Move the head back to where the last carve started (lifted clear), to carve another copy');
+    this.copiesEl = h('span', { class: 'rt-copies muted' });
     this.pauseBtn = b('pause', 'Pause', () => (ctl.job?.paused ? ctl.resumeJob() : ctl.pauseJob()));
     this.stopBtn = b('stop', 'Stop', () => this.stop(), 'Stop the job (lifts nothing; spindle stops)', 'danger');
     this.progress = h('div', { class: 'progress' }, h('div', { class: 'bar' }), h('span', { class: 'label' }));
@@ -326,7 +351,7 @@ export class RouterWorkspace {
       h('div', { class: 'btn-grid' }, this.probeBtn, this.checkZBtn),
       fold('Jog', h('div', {}, this.jogPad, this.stepChips), true),
       fold('Spindle', h('div', { class: 'row gap' }, h('span', {}, 'rpm'), this.rpmIn, this.spOn, this.spOff), h('button', { class: 'btn small', type: 'button', style: 'margin-top:6px', title: 'Find the command that starts your spindle', onclick: () => this.spindleTest() }, 'Spindle test…')),
-      h('div', { class: 'rt-jobbox' }, this.carveBtn, h('div', { class: 'btn-grid' }, this.pauseBtn, this.stopBtn), this.progress, this.ovEl),
+      h('div', { class: 'rt-jobbox' }, this.layerStack, this.carveBtn, this.partNote, h('div', { class: 'btn-grid' }, this.pauseBtn, this.stopBtn), h('div', { class: 'row gap rt-again' }, this.againBtn, this.copiesEl), this.progress, this.ovEl),
       this.consoleFold,
     );
   }
@@ -338,11 +363,10 @@ export class RouterWorkspace {
   }
 
   // ============================================================ settings changes
-  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); if (this.src) { this.showBusy(true); this.regenerate(); } }
+  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); this.renderStack(); if (this.src) { this.showBusy(true); this.regenerate(); } }
   applyBit(id) {
-    const t = cam.TOOL_PRESETS.find(p => p.id === id);
-    const my = (this.O.bitSizes || {})[id] || {};    // the user's own measurements of this bit
-    if (t) this.O.tool = { type: t.type, dia: my.dia || t.dia, angle: my.angle || t.angle || 60, tip: my.tip ?? t.tip ?? 0, flutes: my.flutes || t.flutes || 2, diamond: !!t.diamond };
+    const t = cam.toolFromPreset(id, this.O.bitSizes || {});   // with the user's own measurements of this bit
+    if (t) this.O.tool = t;
   }
   /** A new material: make sure the bit, operation and depth are ones that will not ruin the bit. */
   onMaterial() {
@@ -547,6 +571,17 @@ export class RouterWorkspace {
     if (depth > 0) { const p = cam.passPlan({ ...O, depth }); O.safePassDepth = O.passDepth; O.passDepth = p.each; O.passCount = p.passes; }
     return O;
   }
+  /** What the two layers do: the artwork, then the cut-out with its bit, depth and passes. */
+  updateCutNote(E) {
+    const el = this.cutNote; if (!el) return;
+    if (!E.cut?.on) { el.style.display = 'none'; return; }
+    const C = cam.cutLayerCam(E, this.device), op = OP_INFO[E.op]?.title || cam.OPERATIONS[E.op] || E.op;
+    const bitName = id => cam.TOOL_PRESETS.find(t => t.id === id)?.name || cam.toolLabel(E.tool);
+    const size = E.cut.shape === 'outline' ? `along the shape of the artwork, ${fmtNum(+E.cut.margin || 0, 1)} mm out` : (() => { const b = cam.perimeterPolys(E)[0].pts.reduce((a, p) => [Math.min(a[0], p[0]), Math.min(a[1], p[1]), Math.max(a[2], p[0]), Math.max(a[3], p[1])], [Infinity, Infinity, -Infinity, -Infinity]); return `a ${fmtNum(b[2] - b[0], 1)} × ${fmtNum(b[3] - b[1], 1)} mm ${(cam.CUT_SHAPES[E.cut.shape] || 'rectangle').toLowerCase()}`; })();
+    el.style.display = '';
+    el.textContent = `Layer 1: ${op} with the ${bitName(E.bit)}. Layer 2: cut out ${size}, ${fmtNum(C.depth, 2)} mm deep in ${C.passCount} passes${C.tabs ? ` with ${Math.round(C.tabCount)} tabs` : ''}, ${C.sameBit ? 'with the same bit, straight after the artwork.' : `with the ${bitName(C.bit)}. Beaver stops after layer 1 so you can change the bit and set Z zero again.`}`
+      + (C.tool.type === 'vbit' ? ' ⚠ A V-bit cannot cut straight through: choose a flat end mill for the cut-out.' : '');
+  }
   /** Show the suggested starting speeds for this material and bit, and check the ones in use. */
   updateFeedNote() {
     const O = this.O, E = this.effectiveCam(), S = cam.materialSettings(O.material, O.tool, this.device), m = cam.MATERIALS[O.material] || cam.MATERIALS.wood;
@@ -576,6 +611,7 @@ export class RouterWorkspace {
       ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
       : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : ''));
     if (this.rpmIn) this.rpmIn.value = E.rpm;
+    this.updateCutNote(E);
     this.matTip.textContent = '💡 ' + m.note;
     const v = (label, val, unit) => h('div', { class: 'rt-sv' }, h('small', {}, label), h('b', {}, val), unit ? h('em', {}, unit) : null);
     const checks = cam.checkCutting(E, this.device);
@@ -618,6 +654,10 @@ export class RouterWorkspace {
     const sw = Math.min(O.stockW, W), sh = Math.min(O.stockH, H);
     svg.append(el('rect', { x: pad, y: y(sh), width: sw * S, height: sh * S, class: 'stock' }));
     if (this.src) svg.append(el('rect', { x: pad + O.placeX * S, y: y(O.placeY + O.height), width: O.width * S, height: O.height * S, class: 'design' + (O.placeX + O.width > O.stockW + 0.01 || O.placeY + O.height > O.stockH + 0.01 ? ' over' : '') }));
+    if (this.src && O.cut?.on) {
+      const d = cam.perimeterPolys(O).map(p => 'M' + p.pts.map(([x, yy]) => `${(pad + (O.placeX + x) * S).toFixed(1)},${y(O.placeY + yy).toFixed(1)}`).join('L') + 'Z').join('');
+      svg.append(el('path', { d, class: 'cutline' }));
+    }
     svg.append(el('circle', { cx: pad, cy: pad + ph, r: 3.5, class: 'zero' }));
     svg.append(el('text', { x: pad + pw / 2, y: pad - 4, class: 'lbl' }, `Work area ${W} × ${H} mm`));
     svg.append(el('text', { x: pad + 2, y: pad + ph + 13, class: 'lbl0' }, 'X0 Y0'));
@@ -739,11 +779,28 @@ export class RouterWorkspace {
       const name = this.src.name;
       const res = await cam.buildRouterJob(src, O, this.device, { name }, (p, msg) => { if (token === this.genToken) this.showBusy(true, `${msg || 'Calculating…'} ${Math.round(p * 100)}%`); });
       if (token !== this.genToken) return;
-      const tp = parseToolpath(res.gcode);
-      const est = estimateToolpath(tp, this.device);
-      const g = cam.routerGcode(res.chains, O, this.device, { name, estimate: formatDuration(est.seconds) });
-      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: O.tool, warnings: res.warnings, O, chains: res.chains, srcName: name, interval: res.interval || res.photo?.spacing || 0 };
-      this.viewer.setJob({ tp, stock: this.job.stock, tool: O.tool, bed: this.bedSize() }, { keepView: !this.firstView });
+      let tp = parseToolpath(res.gcode);
+      let est = estimateToolpath(tp, this.device);
+      const MO = res.mainO || O;                       // only the cut-out: its own bit and speeds
+      const g = cam.routerGcode(res.chains, MO, this.device, { name, estimate: formatDuration(est.seconds), notes: cam.cutNotes(res.cut) });
+      // the cut-out layer with its own bit: a second program, run after the bit is changed
+      let parts = null, toolChanges = null;
+      if (res.cut && !res.cut.same) {
+        const tp2 = parseToolpath(res.cutGcode), est2 = estimateToolpath(tp2, this.device);
+        const g2 = cam.cutLayerGcode(res.cut, this.device, { name, estimate: formatDuration(est2.seconds) });
+        const n1 = tp.n, lines1 = tp.lineCount, est1 = est;
+        tp = parseToolpath(g.text + g2.text); est = estimateToolpath(tp, this.device);
+        parts = [{ n: 1, what: 'artwork', gcode: g.text, tool: O.tool, est: est1, lineOffset: 0 }, { n: 2, what: 'cut out', gcode: g2.text, tool: res.cut.O.tool, est: est2, lineOffset: lines1 }];
+        toolChanges = [{ at: n1, tool: res.cut.O.tool }];
+      }
+      // the time of each layer, for the layer list
+      let layerTimes = { art: est.seconds, cut: 0 };
+      if (parts) layerTimes = { art: parts[0].est.seconds, cut: parts[1].est.seconds };
+      else if (res.cut?.only) layerTimes = { art: 0, cut: est.seconds };
+      else if (res.cut) { const c = estimateToolpath(parseToolpath(cam.cutLayerGcode(res.cut, this.device, { name }).text), this.device).seconds; layerTimes = { art: Math.max(0, est.seconds - c), cut: c }; }
+      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: MO.tool, warnings: res.warnings, O: MO, chains: res.chains, srcName: name, interval: res.interval || res.photo?.spacing || 0, parts, cut: res.cut, layerTimes, nothing: !res.chains.length };
+      this.partIdx = 0;
+      this.viewer.setJob({ tp, stock: this.job.stock, tool: MO.tool, bed: this.bedSize(), toolChanges }, { keepView: !this.firstView });
       this.firstView = false;
       this.afterJob();
       this.app.updateTitle();
@@ -756,10 +813,11 @@ export class RouterWorkspace {
     const j = this.job;
     this.empty.style.display = j ? 'none' : '';
     this.slider.value = 1000;
+    this.renderStack();
     if (!j) { this.stats.replaceChildren(); this.banner.replaceChildren(); this.refresh(); return; }
     const c = j.tp.cutBounds;
     const stat = (k, v) => h('div', { class: 'rt-stat' }, h('small', {}, k), h('b', {}, v));
-    this.stats.replaceChildren(stat('Carving time', '≈ ' + formatDuration(j.est.seconds)), stat('Size X × Y', `${fmtNum(c.maxX - c.minX, 1)} × ${fmtNum(c.maxY - c.minY, 1)} mm`), stat('Deepest cut', `${fmtNum(-Math.min(0, c.minZ), 2)} mm`), stat('Lines', String(j.tp.lineCount)), j.interval > 0 ? stat('Line interval', `${fmtNum(j.interval, 3)} mm · ${Math.round(25.4 / j.interval)} lines/inch`) : null);
+    this.stats.replaceChildren(stat('Carving time', '≈ ' + formatDuration(j.est.seconds) + (j.parts ? ` (${j.parts.map(p => formatDuration(p.est.seconds)).join(' + ')} + bit change)` : '')), stat('Size X × Y', `${fmtNum(c.maxX - c.minX, 1)} × ${fmtNum(c.maxY - c.minY, 1)} mm`), stat('Deepest cut', `${fmtNum(-Math.min(0, c.minZ), 2)} mm`), stat('Lines', String(j.tp.lineCount)), ...(j.interval > 0 ? [stat('Line interval', `${fmtNum(j.interval, 3)} mm · ${Math.round(25.4 / j.interval)} lines/inch`)] : []));
     const notes = [...(j.warnings || []), ...(j.fromFile ? [] : (this.checks || []).filter(c => c.level === 'warn' || c.level === 'danger').map(c => c.msg))];
     if (j.O && (j.O.placeX + j.O.width > j.O.stockW + 0.01 || j.O.placeY + j.O.height > j.O.stockH + 0.01)) notes.push('The design hangs over the edge of the material.');
     if (j.O && Math.abs(j.O.depth) > +j.O.thickness + 0.5) notes.push('The cut is deeper than the material — check the thickness.');
@@ -772,7 +830,19 @@ export class RouterWorkspace {
   }
   async saveNc() {
     if (!this.job) { toast('Open a picture first', 'warn'); return; }
-    const r = await saveFile({ title: 'Save G-code', defaultName: this.job.name.replace(/\.\w+$/, '') + '.nc', filters: NC_FILTERS, data: this.job.gcode });
+    const base = this.job.name.replace(/\.\w+$/, '');
+    if (this.job.parts) {
+      // two bits: one file per layer, run one after the other with the bit change in between
+      const saved = [];
+      for (const p of this.job.parts) {
+        const r = await saveFile({ title: `Save layer ${p.n} (${p.what})`, defaultName: `${base} - ${p.n} ${p.what}.nc`, filters: NC_FILTERS, data: p.gcode });
+        if (!(r && (r.path || r.name))) break;
+        saved.push(r.name || r.path);
+      }
+      if (saved.length) toast(`Saved ${saved.join(' and ')}. Run layer 1 first, then change the bit, set Z zero again and run layer 2.`, 'ok', 9000);
+      return;
+    }
+    const r = await saveFile({ title: 'Save G-code', defaultName: base + '.nc', filters: NC_FILTERS, data: this.job.gcode });
     if (r && (r.path || r.name)) toast(`Saved ${r.name || r.path}`, 'ok');
   }
 
@@ -943,7 +1013,8 @@ export class RouterWorkspace {
     // live preview: show what has been sent and acknowledged so far
     if (this.liveJob && this.job && this.liveJob === this.job) {
       const lines = this.job.tp.line; let lo = 1, hi = this.job.tp.n;
-      while (lo < hi) { const m = (lo + hi) >> 1; if (lines[m] < info.acked) lo = m + 1; else hi = m; }
+      const acked = info.acked + (this.runPart?.lineOffset || 0);   // layer 2 is the second program in the preview
+      while (lo < hi) { const m = (lo + hi) >> 1; if (lines[m] < acked) lo = m + 1; else hi = m; }
       const now = performance.now();
       if (now - (this.lastLive || 0) > 250) { this.lastLive = now; this.viewer.setIndex(lo); this.viewer.liveTool = true; }
     }
@@ -959,12 +1030,70 @@ export class RouterWorkspace {
     if (this.app.mode !== 'router') return;
     if (info.aborted && info.error) this.explainJobError(info.error);
     else if (info.aborted) toast(`Job stopped: ${info.reason}`, 'warn', 6000);
-    else {
+    else if (this.job?.parts && this.runPart && this.runPart.n < this.job.parts.length) {
+      // layer 1 done: change the bit and set Z zero again, then layer 2
+      const next = this.job.parts[this.runPart.n];
+      this.partIdx = next.n - 1;
       const back = this.device.returnToStart !== false && this.backToStart();
-      toast(`Carving finished in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off.' : ''}${back ? '. The head is going back to where it started: click Carve to run it again.' : ''}`, 'ok', 9000);
+      this.renderStack();
+      toast(`Layer ${this.runPart.n} finished in ${formatDuration(info.elapsed)}${back ? '. The head is going back to where it started' : ''}. Next: change the bit for layer ${next.n} (${next.what}).`, 'ok', 9000);
+    } else {
+      const back = this.device.returnToStart !== false && this.backToStart();
+      const twoBits = !!this.job?.parts;
+      if (twoBits) this.partIdx = 0;
+      if (this.job && !this.job.fromFile) this.copies = (this.copies || 0) + 1;
+      const n = this.copies || 1, first = twoBits ? this.job.parts[0] : null;
+      const nextCopy = twoBits ? ` For copy ${n + 1}: put in the next piece of material, put the ${cam.toolLabel(first.tool)} back in, set Z zero and click Carve layer 1.` : ` For copy ${n + 1}: put in the next piece of material and click Carve.`;
+      toast(`${this.job && !this.job.fromFile ? `Copy ${n} finished` : 'Carving finished'} in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off' : ''}${back ? '. The head is going back to where it started.' + (this.job && !this.job.fromFile ? nextCopy : ' Click Carve to run it again.') : '.'}`, 'ok', 12000);
+      this.renderStack();
     }
+    this.runPart = null;
     this.refresh();
   }
+  /** The layers, stacked: the artwork on top, the cut-out under it. Tick to carve a layer; with two bits, click one to carve it next. */
+  renderStack() {
+    const el = this.layerStack; if (!el) return;
+    const O = this.O, j = this.job && !this.job.fromFile ? this.job : null;
+    if (!this.src) { el.style.display = 'none'; this.partNote.style.display = 'none'; this.carveBtn.querySelector('span').textContent = ' Carve'; this.copiesEl.textContent = ''; return; }
+    el.style.display = '';
+    const E = this.effectiveCam(), CO = cam.cutLayerCam(E, this.device), parts = j?.parts || null, T = j?.layerTimes || {};
+    const nextN = parts ? parts[this.partIdx || 0].n : null, runN = this.app.ctl.job && this.liveJob ? (this.runPart?.n || 'all') : null;
+    const artOn = O.artOn !== false, cutOn = !!O.cut?.on;
+    const time = s => !(s > 0) ? '' : s < 600 ? '≈ ' + formatDuration(s) : s < 3600 ? `≈ ${Math.round(s / 60)} min` : `≈ ${Math.floor(s / 3600)}h ${Math.round(s % 3600 / 60)}m`;
+    // the artwork's picture, and the cut-out's shape
+    const thumb = h('canvas', { class: 'rt-lthumb', width: 40, height: 40 });
+    const tg = thumb.getContext('2d'), im = this.src.thumb;
+    try { const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, k = Math.min(40 / iw, 40 / ih); tg.fillStyle = '#fff'; tg.fillRect(0, 0, 40, 40); tg.drawImage(im, (40 - iw * k) / 2, (40 - ih * k) / 2, iw * k, ih * k); } catch { /* not loaded yet */ }
+    const NS = 'http://www.w3.org/2000/svg', shape = document.createElementNS(NS, 'svg');
+    shape.setAttribute('viewBox', '0 0 40 40'); shape.setAttribute('class', 'rt-lthumb');
+    const sh = { rect: '<rect x="5" y="8" width="30" height="24"/>', round: '<rect x="5" y="8" width="30" height="24" rx="7"/>', ellipse: '<ellipse cx="20" cy="20" rx="15" ry="12"/>', outline: '<path d="M8 26 C4 14 14 5 22 9 C30 6 37 14 32 24 C28 34 13 35 8 26 Z"/>' }[O.cut?.shape] || '';
+    shape.innerHTML = `<g fill="none" stroke="#f5a524" stroke-width="2" stroke-dasharray="4 3">${sh}</g>`;
+    const goTo = n => { const st = this.left.querySelectorAll('.rt-step')[n - 1]; st?.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    const row = (n, on, title, sub, secs, pic, toggle, step) => {
+      const cb = h('input', { type: 'checkbox', title: on ? 'This layer is carved: untick to leave it out' : 'This layer is left out: tick to carve it' });
+      cb.checked = on; cb.onclick = e => e.stopPropagation(); cb.onchange = () => toggle(cb.checked);
+      const set = iconButton('settings', 'Settings for this layer', e => { e?.stopPropagation?.(); goTo(step); }, { class: 'rt-lset', size: 14 });
+      const r = h('div', { class: 'rt-lrow' + (on ? '' : ' off') + (nextN === n && on ? ' next' : '') + (runN === n || (runN === 'all' && on) ? ' running' : ''), title: parts && on ? `Click to carve layer ${n} next` : '' },
+        cb, h('span', { class: 'rt-ln' }, String(n)), pic, h('div', { class: 'rt-lt' }, h('b', {}, title), h('small', {}, sub)), h('div', { class: 'rt-lr' }, h('small', {}, on ? time(secs) : 'off'), set));
+      if (parts && on) r.onclick = () => { const k = parts.findIndex(p => p.n === n); if (k >= 0 && !this.app.ctl.job) { this.partIdx = k; this.renderStack(); } };
+      return r;
+    };
+    const opTitle = OP_INFO[O.op]?.title || cam.OPERATIONS[O.op] || O.op;
+    const bit = t => cam.toolLabel(t);
+    el.replaceChildren(
+      h('div', { class: 'rt-stack-head' }, h('b', {}, 'Layers'), h('small', { class: 'muted' }, parts ? 'two bits: one layer at a time' : artOn && cutOn ? 'carved together, top first' : '')),
+      row(1, artOn, 'Artwork', `${opTitle} · ${bit(E.tool)} · ${fmtNum(Math.abs(+E.depth || 0), 2)} mm`, T.art, thumb, v => { O.artOn = v; this.changed(); }, 4),
+      row(2, cutOn, 'Cut out', cutOn ? `${cam.CUT_SHAPES[O.cut.shape] || 'Rectangle'}, ${fmtNum(+O.cut.margin || 0, 1)} mm out · ${bit(CO.tool)} · ${fmtNum(CO.depth, 2)} mm${CO.tabs ? ', tabs' : ''}` : 'Tick to cut the piece out after the artwork', T.cut, shape, v => { O.cut.on = v; this.changed(); }, 6));
+    // what Carve does, and what to do first
+    const p = parts ? parts[this.partIdx || 0] : null;
+    this.carveBtn.querySelector('span').textContent = p ? ` Carve layer ${p.n}` : ' Carve';
+    this.partNote.style.display = p ? '' : 'none';
+    if (p) this.partNote.textContent = p.n === 1
+      ? `Two bits: Carve runs layer 1 (the ${p.what}) with the ${bit(p.tool)}, then Beaver stops so you can change the bit for layer 2. Click a layer to carve it on its own.`
+      : `Before layer ${p.n} (${p.what}): 1. Lift Z and put in the ${bit(p.tool)}. 2. Set Z zero on the top of the material: Probe Z, or jog down and Zero Z. Leave X and Y as they are. 3. Click Carve layer ${p.n}.`;
+    this.copiesEl.textContent = this.copies ? `${this.copies} cop${this.copies === 1 ? 'y' : 'ies'} carved` : '';
+  }
+
   /** Move the head back to where the last carve started. */
   backToStart() {
     const p = this.startPos; if (!p) return false;
@@ -975,13 +1104,16 @@ export class RouterWorkspace {
     if (!j) return;
     try {
       this.stopPlay();
-      const gcode = j.fromFile ? cam.adaptSpindle(j.gcode, cam.spindleMode(this.device)) : j.gcode;
+      const part = !j.fromFile && j.parts ? j.parts[this.partIdx || 0] : null;
+      const gcode = j.fromFile ? cam.adaptSpindle(j.gcode, cam.spindleMode(this.device)) : part ? part.gcode : j.gcode;
       // where the head is now: it comes back here when the carve is done, ready to run it again
       const start = ctl.wpos && [ctl.wpos.x, ctl.wpos.y, ctl.wpos.z].every(isFinite) ? { ...ctl.wpos } : null;
-      ctl.startJob(gcode, { name: j.name, estimate: j.est.seconds, stopOnError: true });
-      this.startPos = start;
+      ctl.startJob(gcode, { name: part ? `${j.name} (layer ${part.n}: ${part.what})` : j.name, estimate: (part ? part.est : j.est).seconds, stopOnError: true });
+      if (!part || part.n === 1 || !this.startPos) this.startPos = start;
+      this.runPart = part;
       this.liveJob = j;
-      this.viewer.setIndex(1);
+      this.renderStack();
+      if (!part || part.n === 1) this.viewer.setIndex(1);
       powerBlock(true);
       if (!isElectron) toast('Keep this Beaver tab open until the carve finishes. Closing it stops the machine.', 'info', 8000);
     } catch (e) { alertDialog('Cannot start', e.message); }
@@ -1002,7 +1134,9 @@ export class RouterWorkspace {
     this.unlockBtn.disabled = !conn || job;
     this.resetBtn.disabled = !conn;
     this.spOff.disabled = !conn || job;
-    this.carveBtn.disabled = !this.job || job;
+    this.carveBtn.disabled = !this.job || job || !!this.job.nothing;
+    this.againBtn.disabled = !idle || !this.startPos;
+    this.againBtn.title = this.startPos ? `Move the head back to where the last carve started (X ${fmtNum(this.startPos.x, 2)}, Y ${fmtNum(this.startPos.y, 2)}), lifted clear, to carve another copy` : 'After a carve, this moves the head back to where it started, to carve another copy';
     this.pauseBtn.disabled = !job; this.stopBtn.disabled = !conn;
     this.ovEl.style.display = job && ctl.fw.jog ? '' : 'none';
     this.homeBtn.title = conn && ctl.fw.homingEnabled === false ? 'Homing is switched off in this controller ($22=0) — use Zero X/Y/Z instead' : 'Home the machine with its limit switches ($H)';
