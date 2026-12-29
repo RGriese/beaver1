@@ -893,3 +893,20 @@ test('shaded 3D: colour gradients become 3D, darker standing up and lighter carv
   const tp = checkProgram(job3.gcode, O);
   assert.ok(tp.cutBounds.minZ >= -4 - 1e-6);
 });
+
+test('drawings made like pictures (many shaded pieces) are read as pictures; plain drawings by their shapes', async () => {
+  const { svgLooksLikePicture } = await import('../src/js/core/svg.js');
+  const piece = (i, c) => `<path class="st${i}" d="M${i} 0h2v2h-2z" fill="${c}"/>`;
+  const shades = Array.from({ length: 300 }, (_, i) => piece(i, '#' + (40 + (i % 30) * 6).toString(16).repeat(3))).join('');
+  assert.ok(svgLooksLikePicture(`<svg viewBox="0 0 10 10">${shades}</svg>`), 'a shaded illustration');
+  assert.ok(svgLooksLikePicture(`<svg><defs><style>${Array.from({ length: 14 }, (_, i) => `.st${i}{fill:#${(i * 17).toString(16).padStart(2, '0')}2030}`).join('')}</style></defs></svg>`), 'many fill colours in a style sheet');
+  assert.ok(svgLooksLikePicture(`<svg><radialGradient id="g"/>${Array.from({ length: 25 }, (_, i) => piece(i, '#000')).join('')}</svg>`), 'gradients');
+  assert.ok(svgLooksLikePicture('<svg><image href="data:image/png;base64,AAAA"/></svg>'), 'a picture inside');
+  assert.ok(!svgLooksLikePicture('<svg><rect width="10" height="10" fill="#ff0000"/><circle r="3" fill="#0000ff"/><path d="M0 0L5 5" stroke="#000"/></svg>'), 'a plain drawing');
+  assert.ok(!svgLooksLikePicture(`<svg>${Array.from({ length: 400 }, (_, i) => `<path d="M${i} 0L${i} 9" stroke="#000" fill="none"/>`).join('')}</svg>`), 'many lines in one colour');
+  // shaded 3D: a coloured background that runs round the border is the background, carved to the depth
+  const w = 120, h = 90, rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(Math.hypot(x - 60, y - 45) < 30 ? [255, 255, 255, 255] : [247, 148, 29, 255], (y * w + x) * 4);
+  const r = toShade(rgba, w, h);
+  assert.ok(Math.abs(r.shade[0] - 1) < 1e-6 && r.shade[45 * w + 60] < 0.9, 'orange background lowest, the white disc above it');
+});

@@ -244,3 +244,15 @@ export function exportSVG(doc, { onlyShapes = null, width = 400, height = 400 } 
 }
 
 export { leaves };
+
+/**
+ * A drawing made like a picture: many filled pieces in many shades (a traced or shaded illustration), gradients or
+ * pictures inside. Its outlines alone lose the detail, so it is read as a picture, with all its colours and shading.
+ */
+export function svgLooksLikePicture(text) {
+  const shapes = (text.match(/<(path|polygon|polyline|rect|circle|ellipse)\b/gi) || []).length;
+  const fills = new Set((text.match(/fill\s*[:=]\s*["']?\s*#[0-9a-f]{3,8}\b/gi) || []).map(m => m.replace(/^.*#/, '').toLowerCase()));
+  if (/<image\b/i.test(text)) return true;
+  if (/<(linear|radial)Gradient\b/i.test(text) && shapes > 20) return true;
+  return fills.size >= 12 || (shapes >= 150 && fills.size >= 6);
+}

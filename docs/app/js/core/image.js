@@ -70,12 +70,12 @@ export function toShade(rgba, w, h) {
   const cnt = [], sL = [], sA = [], sB = [], edge = [];
   for (let s0 = 0; s0 < n; s0++) {
     if (lab[s0] >= 0 || clear[s0]) continue;
-    const id = cnt.length; let top = 0, c = 0, l = 0, aa = 0, bb = 0, onEdge = false;
+    const id = cnt.length; let top = 0, c = 0, l = 0, aa = 0, bb = 0, onEdge = 0;
     lab[s0] = id; stack[top++] = s0;
     while (top) {
       const p = stack[--top], x = p % w, y = (p - x) / w;
       c++; l += L[p]; aa += A[p]; bb += B[p];
-      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) onEdge = true;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) onEdge++;
       for (let k = 0; k < 4; k++) {
         const q = k === 0 ? (x > 0 ? p - 1 : -1) : k === 1 ? (x < w - 1 ? p + 1 : -1) : k === 2 ? (y > 0 ? p - w : -1) : (y < h - 1 ? p + w : -1);
         if (q < 0 || lab[q] >= 0 || clear[q]) continue;
@@ -84,6 +84,7 @@ export function toShade(rgba, w, h) {
     }
     cnt.push(c); sL.push(l / c); sA.push(aa / c); sB.push(bb / c); edge.push(onEdge);
   }
+  const border = Math.max(1, 2 * (w + h) - 4);
   // the spread of each big area's shading (2nd to 98th percentile), from a histogram
   let solid = 0; for (let i = 0; i < n; i++) if (!clear[i]) solid++;
   const minPx = Math.max(30, n * 0.0005), big = new Int32Array(cnt.length).fill(-1);
@@ -97,7 +98,8 @@ export function toShade(rgba, w, h) {
     const o = big[r] * 101, c = cnt[r]; let acc = 0, a = -1, b = 100;
     for (let v = 0; v <= 100; v++) { acc += hist[o + v]; if (a < 0 && acc >= c * 0.02) a = v; if (acc >= c * 0.98) { b = v; break; } }
     lo[r] = a; hi[r] = b;
-    bg[r] = edge[r] && sL[r] >= 88 && Math.hypot(sA[r], sB[r]) <= 10 ? 1 : 0;   // a light, colourless area at the border: the background
+    // the background: a light, colourless area at the border, or whatever colour runs round most of the border
+    bg[r] = (edge[r] > 0 && sL[r] >= 88 && Math.hypot(sA[r], sB[r]) <= 10) || edge[r] >= 0.4 * border ? 1 : 0;
     if (!bg[r]) { covered += c; if (b - a >= 8) shaded += c; }
   }
   let back = 0; for (let i = 0; i < n; i++) if (clear[i] || (lab[i] >= 0 && bg[lab[i]])) back++;

@@ -5,7 +5,7 @@ import { h, icon, iconButton, modal, toast, form, confirmDialog, alertDialog, fm
 import * as cam from '../core/cam.js';
 import { parseToolpath, estimateToolpath } from '../core/gcode3d.js';
 import { formatDuration } from '../core/estimate.js';
-import { importSVG } from '../core/svg.js';
+import { importSVG, svgLooksLikePicture } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
 import { worldPolys } from '../core/shapes.js';
 import { mul as geomMul } from '../core/geom.js';
@@ -152,6 +152,7 @@ export class RouterWorkspace {
       pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
     // how the colours are read: photos by brightness, cartoons and logos by their black ink
     this.colorForm = form([
+      { key: 'svgAs', label: 'Read the drawing as', type: 'select', options: { picture: 'A picture: every line and shade (3D detail)', shapes: 'Shapes and outlines (each colour a layer)' }, show: () => !!this.src?.svgFile, help: 'A picture: the drawing is carved like a photo or cartoon, with all its colours and shading, for detailed 3D carving. Shapes and outlines: its filled shapes and lines are used, exactly, and each colour is a layer.' },
       { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: o => this.src?.kind === 'image' && o.op !== 'layers' && !(o.op === 'relief' && cam.reliefStyle(o) === 'shaded') },
       { type: 'note', label: 'Shaded 3D reads the shading of each colour, so "Read as" is not used.', show: o => this.src?.kind === 'image' && o.op === 'relief' && cam.reliefStyle(o) === 'shaded' },
     ], O, { prefs: app.prefs, onChange: () => this.changed() });
@@ -372,7 +373,9 @@ export class RouterWorkspace {
   }
 
   // ============================================================ settings changes
-  changed() { this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); this.renderStack(); if (this.src) { this.showBusy(true); this.regenerate(); } }
+  changed() {
+    if (this.src?.svgFile && this.lastFile && this.O.svgAs && this.O.svgAs !== this.src.svgAs) { this.loadFile(this.lastFile, { svgAs: this.O.svgAs }); return; }   // read the drawing the other way
+    this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); this.renderStack(); if (this.src) { this.showBusy(true); this.regenerate(); } }
   applyBit(id) {
     const t = cam.toolFromPreset(id, this.O.bitSizes || {});   // with the user's own measurements of this bit
     if (t) this.O.tool = t;
@@ -701,7 +704,7 @@ export class RouterWorkspace {
     const src = this.src; if (!src) { this.srcInfo.textContent = ''; return; }
     const turn = src.turns ? ` · turned ${src.turns * 90}°` : '';
     const nc = src.layers?.vector ? src.layers.colors.length : 0;
-    let info = `${src.name} — ${src.kind === 'image' ? `${src.pw} × ${src.ph} px picture` : `${src.polys.length} shape(s)${nc > 1 ? ` in ${nc} colours` : ''}`}${turn}`;
+    let info = `${src.name} — ${src.kind === 'image' ? (src.svgFile ? `drawing read as a picture, ${src.pw} × ${src.ph} px` : `${src.pw} × ${src.ph} px picture`) : `${src.polys.length} shape(s)${nc > 1 ? ` in ${nc} colours` : ''}`}${turn}`;
     // how much detail the picture itself has at this size (Beaver always works to at least 300 dpi)
     const dpi = src.kind === 'image' ? Math.round(src.pw / (+this.O.width / 25.4)) : 0;
     if (dpi) {
@@ -724,16 +727,24 @@ export class RouterWorkspace {
     const [f] = await openFiles({ title: 'Open a picture or drawing', filters: OPEN_FILTERS });
     if (f) await this.loadFile(f);
   }
-  async loadFile(f) {
+  async loadFile(f, opts = {}) {
     try {
       if (['nc', 'gcode', 'gc', 'ngc', 'tap', 'txt'].includes(f.ext)) return this.showNc(f.name, f.text());
       let src;
       if (PICTURE_EXT.includes(f.ext)) src = await pictureSource(f.name, f.dataURL(mimeOf(f.name)));
-      else if (f.ext === 'svg') src = vectorSource(f.name, importSVG(f.text(), { doc: fakeDoc() }));
+      else if (f.ext === 'svg') {
+        // a drawing made like a picture (shaded, many colours) is read as a picture; a plain drawing by its shapes
+        const text = f.text(), r = importSVG(text, { doc: fakeDoc() });
+        const as = opts.svgAs || (svgLooksLikePicture(text) ? 'picture' : 'shapes');
+        src = as === 'picture' ? await svgPictureSource(f.name, text, r.size) : Object.assign(vectorSource(f.name, r), { svgFile: true, svgAs: 'shapes' });
+        this.O.svgAs = as;
+        if (as === 'picture' && !opts.svgAs) toast('This drawing is made of many shaded pieces, so Beaver reads it as a picture, with every line and shade, for detailed 3D carving. To use its outlines instead, change "Read the drawing as" under Picture.', 'info', 12000);
+      }
       else if (f.ext === 'dxf') src = vectorSource(f.name, importDXF(f.text()));
       else throw new Error('This file type is not supported. Use a picture (JPG, PNG, BMP, GIF, WebP) or a drawing (SVG, DXF).');
       if (src.kind === 'vector' && !src.polys.length) throw new Error('No shapes were found in this drawing.');
       this.src = src;
+      this.lastFile = f;
       if (src.kind === 'image') {
         this.O.colors = src.lineArt ? 'ink' : 'brightness';
         this.makeLayers();
@@ -1512,6 +1523,22 @@ export function rotateSource(src, dir) {
   }
   return out;
 }
+/** Draw a drawing as a picture, sharp at 300 dpi or more (3600 px on its long side), and read it like one. */
+async function svgPictureSource(name, text, size) {
+  const doc = new DOMParser().parseFromString(text, 'image/svg+xml'), root = doc.documentElement;
+  if (root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) throw new Error('This SVG file could not be read.');
+  const wmm = +size?.w || 100, hmm = +size?.h || 100;
+  if (!root.getAttribute('viewBox')) {
+    // without a viewBox, the drawing's own units are pixels: keep its whole area when drawing it bigger
+    root.setAttribute('viewBox', `0 0 ${(wmm / 25.4 * 96).toFixed(3)} ${(hmm / 25.4 * 96).toFixed(3)}`);
+  }
+  const long = 3600, pw = wmm >= hmm ? long : Math.max(1, Math.round(long * wmm / hmm)), ph = wmm >= hmm ? Math.max(1, Math.round(long * hmm / wmm)) : long;
+  root.setAttribute('width', String(pw)); root.setAttribute('height', String(ph));
+  const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(doc));
+  const src = await pictureSource(name, url);
+  return Object.assign(src, { natW: wmm, aspect: wmm / hmm, svgFile: true, svgAs: 'picture' });
+}
+
 function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url) { const id = 'a' + (n++); assets[id] = url; return id; } }; }
 
 async function pictureSource(name, dataURL) {
