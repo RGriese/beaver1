@@ -79,7 +79,7 @@ export class Viewer3D {
   }
   clear() {
     for (const o of [...this.root.children]) { this.root.remove(o); o.traverse?.(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => m.dispose()); }); }
-    this.lines = this.linesDone = this.rapids = this.stockMesh = this.stockBox = null;
+    this.lines = this.linesDone = this.rapids = this.trail = this.stockMesh = this.stockBox = null; this.dense = false;
     this.tool.clear(); this.tool.visible = false;
     clearTimeout(this.simT); clearTimeout(this.meshT);
     this.job = null; this.sim = null;
@@ -115,7 +115,18 @@ export class Viewer3D {
     this.rapids = new THREE.LineSegments(mk(rapidIdx, (z, out, o) => { out[o] = 0.95; out[o + 1] = 0.3; out[o + 2] = 0.25; }), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 }));
     this.feedIdx = Int32Array.from(feedIdx); this.rapidIdx = Int32Array.from(rapidIdx);
     this.zRange = [zmin, zmax];
-    this.root.add(this.lines, this.linesDone, this.rapids);
+    // a carving made of thousands of close lines (high resolution, 3D): drawn over the wood they hide the carving,
+    // so then the preview shows the carved wood with a short trail behind the bit instead
+    const cum = this.feedCum = new Float64Array(feedIdx.length + 1);
+    feedIdx.forEach((i, k) => { cum[k + 1] = cum[k] + Math.hypot(tp.x[i] - tp.x[i - 1], tp.y[i] - tp.y[i - 1]); });
+    const cb = tp.cutBounds, area = Math.max(1, (cb.maxX - cb.minX) * (cb.maxY - cb.minY));
+    this.dense = feedIdx.length > 4000 && area / Math.max(1e-6, cum[feedIdx.length]) < 0.8;
+    this.trailLen = Math.max(20, 2 * (cb.maxX - cb.minX));
+    const tg = new THREE.BufferGeometry();
+    tg.setAttribute('position', geo.getAttribute('position')); tg.setAttribute('color', geo.getAttribute('color'));
+    this.trail = new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
+    this.trail.renderOrder = 3; this.trail.visible = false;
+    this.root.add(this.lines, this.linesDone, this.rapids, this.trail);
   }
 
   buildStock() {
@@ -232,9 +243,18 @@ export class Viewer3D {
     this.linesDone.geometry.setDrawRange(0, fd * 2);
     this.rapids.geometry.setDrawRange(0, (full || i >= tp.n ? this.rapidIdx.length : rd) * 2);
     this.lines.visible = this.opts.lines && i < tp.n;
+    this.updateTrail();
     if (this.sim) { this.simTarget = i; this.simFull = full; this.pumpSim(); }
     const k = Math.min(tp.n - 1, i - 1 + (i < tp.n ? 1 : 0));
     if (i < tp.n) this.setToolPos(tp.x[k], tp.y[k], tp.z[k]); else { this.tool.visible = this.liveTool || false; this.render(); }
+  }
+  /** With the toolpath hidden on a dense carving, the last couple of rows the bit cut, so you can see where it is. */
+  updateTrail() {
+    const T = this.trail, n = this.job?.tp?.n || 0; if (!T) return;
+    T.visible = this.dense && !this.opts.lines && this.index < n;
+    if (!T.visible) return;
+    const fd = lowerBound(this.feedIdx, this.index), s = lowerBound(this.feedCum, this.feedCum[fd] - this.trailLen);
+    T.geometry.setDrawRange(Math.min(s, fd) * 2, Math.max(0, fd - s) * 2);
   }
   /** Carve the preview material up to simTarget a slice at a time, so the window stays responsive. */
   pumpSim() {
@@ -263,6 +283,7 @@ export class Viewer3D {
       m.transparent = over; m.opacity = over ? 0.45 : 1; m.depthWrite = !over; m.needsUpdate = true;
     }
     if (this.stockMesh) { this.stockMesh.visible = this.opts.stock; this.stockBox.visible = this.opts.stock; }
+    this.updateTrail();
     this.render();
   }
 

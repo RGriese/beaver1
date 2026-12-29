@@ -264,7 +264,8 @@ export class RouterWorkspace {
 
   buildCenter() {
     const vbtn = (label, v) => { const b = h('button', { class: 'chip', type: 'button' }, label); b.onclick = () => this.viewer.setView(v); return b; };
-    const tog = (label, key, on) => { const c = h('input', { type: 'checkbox', checked: on }); c.onchange = () => this.viewer.setOptions({ [key]: c.checked }); return h('label', { class: 'check' }, c, ' ' + label); };
+    this.togs = {};
+    const tog = (label, key, on) => { const c = this.togs[key] = h('input', { type: 'checkbox', checked: on }); c.onchange = () => this.viewer.setOptions({ [key]: c.checked }); return h('label', { class: 'check' }, c, ' ' + label); };
     this.banner = h('div', { class: 'rt-banner' });
     const bar = h('div', { class: 'rt-vbar' },
       vbtn('3D', 'iso'), vbtn('Top (X/Y)', 'top'), vbtn('Front (X/Z)', 'front'), vbtn('Side (Y/Z)', 'right'),
@@ -374,7 +375,7 @@ export class RouterWorkspace {
 
   // ============================================================ settings changes
   changed() {
-    if (this.src?.svgFile && this.lastFile && this.O.svgAs && this.O.svgAs !== this.src.svgAs) { this.loadFile(this.lastFile, { svgAs: this.O.svgAs }); return; }   // read the drawing the other way
+    if (this.src?.svgFile && this.lastFile && this.O.svgAs && this.O.svgAs !== this.src.svgAs) { this.loadFile(this.lastFile, { svgAs: this.O.svgAs, keepSize: true }); return; }   // read the drawing the other way
     this.save(); this.forms.forEach(f => f.refresh()); this.updateFeedNote(); this.highlightOp(); this.drawBed(); this.showSrcInfo(); this.renderStack(); if (this.src) { this.showBusy(true); this.regenerate(); } }
   applyBit(id) {
     const t = cam.toolFromPreset(id, this.O.bitSizes || {});   // with the user's own measurements of this bit
@@ -763,12 +764,14 @@ export class RouterWorkspace {
         const n = src.layers.colors.length;
         if (n > 1 && O.op !== 'layers') toast(`This drawing has ${n} colours. Like a laser program, Beaver can carve each colour as its own layer, with its own depth, filled or following its lines: choose Colour layers under More carving types.`, 'info', 12000);
       }
-      // size: fit into 80 % of the material, keep proportions, centre it
-      let w = src.natW || O.stockW * 0.8, hh = w / src.aspect;
-      const k = Math.min(1, O.stockW * 0.8 / w, O.stockH * 0.8 / hh);
-      w *= k; hh *= k;
-      O.width = +w.toFixed(1); O.height = +hh.toFixed(1); O.lockAspect = true;
-      O.placeX = +((O.stockW - O.width) / 2).toFixed(1); O.placeY = +((O.stockH - O.height) / 2).toFixed(1);
+      // size: fit into 80 % of the material, keep proportions, centre it (reading a drawing another way keeps its size)
+      if (!(opts.keepSize && Math.abs(O.width / O.height - src.aspect) < 0.01 * src.aspect)) {
+        let w = src.natW || O.stockW * 0.8, hh = w / src.aspect;
+        const k = Math.min(1, O.stockW * 0.8 / w, O.stockH * 0.8 / hh);
+        w *= k; hh *= k;
+        O.width = +w.toFixed(1); O.height = +hh.toFixed(1); O.lockAspect = true;
+        O.placeX = +((O.stockW - O.width) / 2).toFixed(1); O.placeY = +((O.stockH - O.height) / 2).toFixed(1);
+      }
       this.thumb.replaceChildren(src.thumb);
       this.showSrcInfo();
       if (src.warnings?.length) toast(src.warnings.join(' '), 'warn', 6000);
@@ -817,6 +820,7 @@ export class RouterWorkspace {
     const est = estimateToolpath(tp, this.device);
     this.job = { name, gcode: text, tp, est, stock: null, tool: this.O.tool, warnings: tp.warnings, fromFile: true };
     this.viewer.setJob({ tp, stock: null, tool: this.O.tool, bed: this.bedSize() });
+    this.autoPathLines();
     this.afterJob();
     toast(`Showing ${name}. The 3D material preview uses the bit selected on the left.`, 'info', 5000);
   }
@@ -857,6 +861,7 @@ export class RouterWorkspace {
       this.partIdx = 0;
       this.viewer.setJob({ tp, stock: this.job.stock, tool: MO.tool, bed: this.bedSize(), toolChanges }, { keepView: !this.firstView });
       this.firstView = false;
+      this.autoPathLines();
       this.afterJob();
       this.app.updateTitle();
     } catch (e) {
@@ -899,6 +904,20 @@ export class RouterWorkspace {
     }
     const r = await saveFile({ title: 'Save G-code', defaultName: base + '.nc', filters: NC_FILTERS, data: this.job.gcode });
     if (r && (r.path || r.name)) toast(`Saved ${r.name || r.path}`, 'ok');
+  }
+
+  /**
+   * A carving made of thousands of close lines hides under its own toolpath, so for those the Toolpath box is
+   * unticked and the preview shows the wood being carved, with a short trail behind the bit. Your own choice
+   * stays until you open a carving of the other kind.
+   */
+  autoPathLines() {
+    const v = this.viewer, c = this.togs?.lines; if (!c || v.is2D || !v.job) return;
+    const dense = !!v.dense; if (dense === this.lastDense) return;
+    this.lastDense = dense;
+    if (c.checked === !dense) return;
+    c.checked = !dense; v.setOptions({ lines: !dense });
+    if (dense && !this.denseTold) { this.denseTold = true; toast('This carving is made of thousands of close cutting lines, so the preview hides them and shows the wood being carved, with a short trail behind the bit. Tick Toolpath above the preview to see every line.', 'info', 10000); }
   }
 
   // ============================================================ playback
@@ -1528,6 +1547,8 @@ async function svgPictureSource(name, text, size) {
   const doc = new DOMParser().parseFromString(text, 'image/svg+xml'), root = doc.documentElement;
   if (root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) throw new Error('This SVG file could not be read.');
   const wmm = +size?.w || 100, hmm = +size?.h || 100;
+  // a drawing sized in real units (mm, cm, inches, points) opens at that size; one in screen pixels fills the material
+  const real = /^\s*[\d.]+\s*(mm|cm|in|pt|pc)\s*$/i.test(root.getAttribute('width') || '');
   if (!root.getAttribute('viewBox')) {
     // without a viewBox, the drawing's own units are pixels: keep its whole area when drawing it bigger
     root.setAttribute('viewBox', `0 0 ${(wmm / 25.4 * 96).toFixed(3)} ${(hmm / 25.4 * 96).toFixed(3)}`);
@@ -1536,7 +1557,7 @@ async function svgPictureSource(name, text, size) {
   root.setAttribute('width', String(pw)); root.setAttribute('height', String(ph));
   const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(doc));
   const src = await pictureSource(name, url);
-  return Object.assign(src, { natW: wmm, aspect: wmm / hmm, svgFile: true, svgAs: 'picture' });
+  return Object.assign(src, { natW: real ? wmm : undefined, aspect: wmm / hmm, svgFile: true, svgAs: 'picture' });
 }
 
 function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url) { const id = 'a' + (n++); assets[id] = url; return id; } }; }

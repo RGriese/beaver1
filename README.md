@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.3.4.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.4.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.3.5.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.5.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.3.4.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.4-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.3.4-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.3.5.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.5-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.3.5-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -30,7 +30,7 @@ The left panel walks through the steps from top to bottom:
    * Tile needs a diamond engraving bit, and mild steel a carbide V‑bit. Beaver switches to the right bit, limits tile and steel to shallow engraving, and blocks unsafe combinations.
 3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it. **Rotate left / Rotate right** turn it 90° to suit the material, and **Fit to material** makes it as big as the material allows (5 mm margin), centred. If turning it would make it noticeably bigger, Beaver says so. **Read as** (under Picture) decides what counts as dark. **Shades of grey** suits photos. **Black lines only** suits cartoons and logos: bright colours such as magenta or yellow count as light, so only the black linework is carved, rather than the whole coloured shape. Beaver picks this by itself when a picture is mostly black ink and flat bright colours. For those pictures, **V-carve** gives the sharpest result; a flat or ball bit wider than the lines cannot get into them.
 
-   **Detailed drawings (SVG)**: an SVG made like a picture, such as a shaded illustration built from hundreds of filled pieces in many shades (often exported from Illustrator), or one with gradients or pictures inside, is read **as a picture**. Beaver draws it sharp at 3600 px on its long side (300 dpi or finer up to about 300 mm) and carves every line and shade, as with a PNG. A plain drawing (a few shapes and lines) is still read by its shapes, exactly, with each colour as a layer. **Read the drawing as** (under Picture) switches between *A picture: every line and shade* and *Shapes and outlines*.
+   **Detailed drawings (SVG)**: an SVG made like a picture, such as a shaded illustration built from hundreds of filled pieces in many shades (often exported from Illustrator), or one with gradients or pictures inside, is read **as a picture**. Beaver draws it sharp at 3600 px on its long side (300 dpi or finer up to about 300 mm) and carves every line and shade, as with a PNG. A drawing sized in screen pixels (as most are) opens filling 80 % of the material; one sized in mm, cm or inches opens at that size. Changing **Read the drawing as** keeps the size you set. A plain drawing (a few shapes and lines) is still read by its shapes, exactly, with each colour as a layer. **Read the drawing as** (under Picture) switches between *A picture: every line and shade* and *Shapes and outlines*.
    * **Detail**: every carving type works from the picture at 300 dpi (0.085 mm) or finer. Under the picture, Beaver shows how many dpi the picture itself has at the chosen size. If it has fewer, its edges are smoothed out, and Beaver says how many pixels a picture needs for full detail at that size. **Sharpen** (under Adjust) gives fine edges more contrast, so small details stand out. Beyond the picture, the bit sets the limit: nothing narrower than the bit can be carved, so a 3.175 mm bit loses lines a 1.7 mm V‑bit keeps.
 4. **What to carve**: three big buttons cover most projects:
    * **3D cut**: the picture carved in 3D.
@@ -71,6 +71,7 @@ The left panel walks through the steps from top to bottom:
 The **centre** shows a 3D preview:
 
 * It simulates the carved material in fine detail (up to 2.5 million points: 300 dpi on a piece up to about 150 × 140 mm), with the toolpath coloured by depth and rapids in red. Zoom in to check small details.
+* **Carvings made of thousands of close lines** (High resolution carve, 3D cut and other detailed pictures): drawn over the wood, the lines would hide the carving, so for those Beaver unticks **Toolpath** above the preview. You then see the wood being carved as it plays, with a short trail behind the bit showing where it just cut. Tick **Toolpath** to see every line again; your choice stays until you open a carving of the other kind.
 * Buttons switch between **3D, Top (X/Y), Front (X/Z) and Side (Y/Z)** views, with Z exaggeration for shallow carvings.
 * Play/scrub animates the bit. A live view follows the real machine during a job.
 * **Save .nc** writes the G‑code, and **Open .nc** shows or runs any G‑code file.
@@ -134,11 +135,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.3.4.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.3.5.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.3.4-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.3.5-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -156,7 +157,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.3.4-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.3.5-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).
