@@ -4,7 +4,7 @@
 // Coordinates: millimetres, X right, Y away from the operator (up on screen), Z up.
 // Z0 is the top of the material; cuts are negative. The job's local area is 0..width × 0..height
 // and is shifted by the chosen job origin (lower-left, centre, …) when G-code is written.
-import { resample, adjust } from './image.js';
+import { resample, adjust, toShade } from './image.js';
 import { traceMask, maskFromGray } from './trace.js';
 import { offsetPolys, boolean, clipOpen } from './clip.js';
 import { pointInPoly, simplify } from './geom.js';
@@ -253,7 +253,13 @@ export function toolKernel(tool, cell) {
  * the user's adjustments applied. Row 0 is the TOP of the picture.
  */
 export function prepareGray(src, cols, rows, O) {
-  const g = resample(O.colors === 'ink' && src.grayInk ? src.grayInk : src.gray, src.w, src.h, cols, rows);
+  let base = O.colors === 'ink' && src.grayInk ? src.grayInk : src.gray, bw = src.w, bh = src.h;
+  if (O.op === 'relief' && reliefStyle(O) === 'shaded' && src.lrgba) {
+    // shaded 3D: read by the shading of each colour (worked out once per picture)
+    if (!src.shade) src.shade = toShade(src.lrgba, src.lw, src.lh).shade;
+    base = src.shade; bw = src.lw; bh = src.lh;
+  }
+  const g = resample(base, bw, bh, cols, rows);
   adjust(g, cols, rows, { brightness: +O.brightness || 0, contrast: +O.contrast || 0, gamma: +O.gamma || 1, invert: !!O.invert });
   // sharpen (unsharp mask): fine edges get more contrast, so small details stand out in the carving
   const amt = Math.max(0, Math.min(100, +O.sharpen || 0)) / 40;
@@ -361,8 +367,10 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 /**
  * 3D carving styles. normal: the picture is carved in, darkest deepest. emboss: it stands up with its shape and
  * shading, the light background carved down. raised: it stands up with a flat top, the background cleared flat.
+ * shaded: for colour gradients, each colour's shading becomes a 3D shape, darker standing up and lighter carved
+ * down (see toShade), the light background carved down.
  */
-export const RELIEF_STYLES = { normal: 'Normal', emboss: 'Emboss', raised: 'Raised' };
+export const RELIEF_STYLES = { normal: 'Normal', emboss: 'Emboss', raised: 'Raised', shaded: 'Shaded' };
 export const reliefStyle = O => RELIEF_STYLES[O.reliefStyle] ? O.reliefStyle : O.darkIsDeep === false ? 'emboss' : 'normal';
 
 /**
@@ -454,7 +462,7 @@ export async function reliefSurface(src, O, onProgress) {
     const srcRow = (rows - 1 - j) * cols; // grid row j counts from the bottom (Y up)
     for (let i = 0; i < cols; i++) {
       const v = g[srcRow + i];   // 0 = black, 1 = white
-      T[j * cols + i] = style === 'raised' ? (v < cut ? 0 : -depth) : -depth * (style === 'emboss' ? v : 1 - v);
+      T[j * cols + i] = style === 'raised' ? (v < cut ? 0 : -depth) : -depth * (style === 'emboss' || style === 'shaded' ? v : 1 - v);
     }
   }
   const cell = Math.min(dx, dy);

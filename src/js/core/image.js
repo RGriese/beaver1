@@ -46,6 +46,74 @@ export function looksLikeLineArt(rgba) {
   return ink / used > 0.05 && colourful / used > 0.1 && other < 0.15 && top / used > 0.7;
 }
 
+/**
+ * Read a picture by its shading, for 3D: the picture is split into areas of one colour, following smooth gradients
+ * (each step from one pixel to the next is small) and stopping at edges. In every area with a gradient, the shading
+ * is stretched to the full height: the darkest part stands highest and the lightest part is lowest, so lighter in
+ * the middle dips down and lighter at the sides rises to the darker middle. Flat areas stand by how dark they are
+ * (black linework highest). The light or see-through background is lowest. Returns a grey picture (0 = highest,
+ * 1 = lowest, like the other grey pictures) and whether the picture is mostly shaded areas (colour gradients).
+ */
+export function toShade(rgba, w, h) {
+  const n = w * h, L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n), clear = new Uint8Array(n);
+  const LIN = new Float32Array(256); for (let v = 0; v < 256; v++) LIN[v] = lin(v);
+  const f = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const a = rgba[j + 3] / 255;
+    if (a < 0.5) { clear[i] = 1; L[i] = 100; continue; }
+    const R = LIN[Math.round(rgba[j] * a + 255 * (1 - a))], G = LIN[Math.round(rgba[j + 1] * a + 255 * (1 - a))], Bl = LIN[Math.round(rgba[j + 2] * a + 255 * (1 - a))];
+    const x = f((0.4124 * R + 0.3576 * G + 0.1805 * Bl) / 0.95047), y = f(0.2126 * R + 0.7152 * G + 0.0722 * Bl), z = f((0.0193 * R + 0.1192 * G + 0.9505 * Bl) / 1.08883);
+    L[i] = 116 * y - 16; A[i] = 500 * (x - y); B[i] = 200 * (y - z);   // CIE Lab, as rgbToLab
+  }
+  // areas: neighbours join when the step between them is small (smooth gradients join, edges do not)
+  const STEP_L = 4.5, STEP_C = 7, lab = new Int32Array(n).fill(-1), stack = new Int32Array(n);
+  const cnt = [], sL = [], sA = [], sB = [], edge = [];
+  for (let s0 = 0; s0 < n; s0++) {
+    if (lab[s0] >= 0 || clear[s0]) continue;
+    const id = cnt.length; let top = 0, c = 0, l = 0, aa = 0, bb = 0, onEdge = false;
+    lab[s0] = id; stack[top++] = s0;
+    while (top) {
+      const p = stack[--top], x = p % w, y = (p - x) / w;
+      c++; l += L[p]; aa += A[p]; bb += B[p];
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) onEdge = true;
+      for (let k = 0; k < 4; k++) {
+        const q = k === 0 ? (x > 0 ? p - 1 : -1) : k === 1 ? (x < w - 1 ? p + 1 : -1) : k === 2 ? (y > 0 ? p - w : -1) : (y < h - 1 ? p + w : -1);
+        if (q < 0 || lab[q] >= 0 || clear[q]) continue;
+        if (Math.abs(L[q] - L[p]) <= STEP_L && Math.hypot(A[q] - A[p], B[q] - B[p]) <= STEP_C) { lab[q] = id; stack[top++] = q; }
+      }
+    }
+    cnt.push(c); sL.push(l / c); sA.push(aa / c); sB.push(bb / c); edge.push(onEdge);
+  }
+  // the spread of each big area's shading (2nd to 98th percentile), from a histogram
+  let solid = 0; for (let i = 0; i < n; i++) if (!clear[i]) solid++;
+  const minPx = Math.max(30, n * 0.0005), big = new Int32Array(cnt.length).fill(-1);
+  let nb = 0; for (let r = 0; r < cnt.length; r++) if (cnt[r] >= minPx) big[r] = nb++;
+  const hist = new Uint32Array(nb * 101);
+  for (let i = 0; i < n; i++) { const r = lab[i]; if (r >= 0 && big[r] >= 0) hist[big[r] * 101 + Math.max(0, Math.min(100, Math.round(L[i])))]++; }
+  const lo = new Float32Array(cnt.length), hi = new Float32Array(cnt.length), bg = new Uint8Array(cnt.length);
+  let shaded = 0, covered = 0;
+  for (let r = 0; r < cnt.length; r++) {
+    if (big[r] < 0) continue;
+    const o = big[r] * 101, c = cnt[r]; let acc = 0, a = -1, b = 100;
+    for (let v = 0; v <= 100; v++) { acc += hist[o + v]; if (a < 0 && acc >= c * 0.02) a = v; if (acc >= c * 0.98) { b = v; break; } }
+    lo[r] = a; hi[r] = b;
+    bg[r] = edge[r] && sL[r] >= 88 && Math.hypot(sA[r], sB[r]) <= 10 ? 1 : 0;   // a light, colourless area at the border: the background
+    if (!bg[r]) { covered += c; if (b - a >= 8) shaded += c; }
+  }
+  let back = 0; for (let i = 0; i < n; i++) if (clear[i] || (lab[i] >= 0 && bg[lab[i]])) back++;
+  const LOW = 0.3, g = new Float32Array(n);   // height 0 (lowest) … 1 (highest); the lightest shading sits at LOW
+  for (let i = 0; i < n; i++) {
+    const r = lab[i];
+    let ht;
+    if (clear[i] || bg[r]) ht = 0;
+    else if (big[r] >= 0 && hi[r] - lo[r] >= 8) ht = LOW + (1 - LOW) * (1 - Math.max(0, Math.min(1, (L[i] - lo[r]) / (hi[r] - lo[r]))));
+    else ht = LOW + (1 - LOW) * (1 - L[i] / 100);
+    g[i] = 1 - ht;
+  }
+  const fg = Math.max(1, n - back);
+  return { shade: g, shaded: shaded / fg, covered: covered / fg, areas: nb, gradient: shaded / fg >= 0.15 && covered / fg >= 0.8 && nb <= 400 };
+}
+
 /** Resample gray image to cols × rows (box filter when shrinking, bilinear when enlarging). */
 export function resample(src, sw, sh, cols, rows) {
   cols = Math.max(1, cols | 0); rows = Math.max(1, rows | 0);

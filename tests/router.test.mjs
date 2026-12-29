@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 const cam = await import('../src/js/core/cam.js');
 const { parseToolpath, estimateToolpath } = await import('../src/js/core/gcode3d.js');
 const { StockSim } = await import('../src/js/core/stocksim.js');
+const { toShade, toGray } = await import('../src/js/core/image.js');
 const { SimulatorTransport } = await import('../src/js/machine/simulator.js');
 const { Controller } = await import('../src/js/machine/controller.js');
 const { defaultRouterDevice } = await import('../src/js/core/settings.js');
@@ -851,4 +852,44 @@ test('cut-out layer: your own shape from a drawing or a picture', async () => {
   // no file yet: a rectangle, and a note to choose one
   const nf = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [35, 5], [35, 25], [5, 25]] }] }, { ...O, op: 'outline', depth: 0.5, stockW: 200, stockH: 200, placeX: 60, placeY: 60, cut: { ...O.cut, file: null } }, device, { name: 'h' });
   assert.ok(nf.warnings.some(x => /choose the file with your shape/.test(x)));
+});
+
+test('shaded 3D: colour gradients become 3D, darker standing up and lighter carved down', async () => {
+  // white background; left: a pink disc lighter in the middle; right: one darker in the middle; black rings around them
+  const w = 400, h = 200, rgba = new Uint8ClampedArray(w * h * 4);
+  const pink = t => [255, Math.round(60 + 150 * t), Math.round(150 + 90 * t)];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let c = [255, 255, 255];
+    for (const [cx, lightMiddle] of [[100, true], [300, false]]) { const d = Math.hypot(x - cx, y - 100) / 80; if (d < 1) c = pink(lightMiddle ? 1 - d : d); else if (d < 1.08) c = [10, 10, 10]; }
+    rgba.set([...c, 255], (y * w + x) * 4);
+  }
+  const r = toShade(rgba, w, h);
+  assert.ok(r.gradient && r.shaded > 0.5, 'found the colour gradients');
+  const src = { kind: 'image', gray: toGray(rgba, w, h), w, h, lrgba: rgba, lw: w, lh: h };
+  const O = job({ op: 'relief', reliefStyle: 'shaded', depth: 4, width: 80, height: 40, tool: { type: 'ball', dia: 1.5875 }, smooth: 0, sharpen: 0, resolution: 0.2 });
+  const S = await cam.reliefSurface(src, O);
+  const z = (x, y) => S.T[Math.round(y / S.dy) * S.cols + Math.round(x / S.dx)];   // design mm, Y up
+  // the left disc: lighter in the middle, so the middle is carved down and it rises to the darker rim
+  assert.ok(z(20, 20) < z(28, 20) && z(28, 20) < z(35, 20), `lighter middle dips down (${z(20, 20)}, ${z(28, 20)}, ${z(35, 20)})`);
+  assert.ok(Math.abs(z(35.4, 20)) < 0.25, 'the darkest shading stands at the top');
+  // the right disc: darker in the middle, so it rises to the middle
+  assert.ok(z(60, 20) > z(68, 20) && z(68, 20) > z(75, 20), `darker middle stands up (${z(60, 20)}, ${z(68, 20)}, ${z(75, 20)})`);
+  // each disc's shading uses the depth: its lightest part 70 % of the depth down, the background at the full depth
+  assert.ok(Math.abs(z(20, 20) + 4 * 0.7) < 0.25 && Math.abs(z(1, 1) + 4) < 1e-6, `lightest ${z(20, 20)}, background ${z(1, 1)}`);
+  // Normal on the same picture is the other way round (dark deep), so Shaded is its own style
+  const N = await cam.reliefSurface(src, { ...O, reliefStyle: 'normal' });
+  assert.ok(N.T[Math.round(20 / N.dy) * N.cols + Math.round(60 / N.dx)] < N.T[Math.round(20 / N.dy) * N.cols + Math.round(75 / N.dx)], 'normal: the dark middle is deeper');
+  // a flat cartoon is not a gradient picture
+  const flat = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const d = Math.hypot(x - 200, y - 100) / 80; flat.set(d < 1 ? [230, 20, 140, 255] : d < 1.08 ? [0, 0, 0, 255] : [255, 255, 255, 255], (y * w + x) * 4); }
+  const f = toShade(flat, w, h);
+  assert.ok(!f.gradient && f.shaded === 0);
+  // and a see-through background is carved down like a white one
+  const clear = rgba.slice(); for (let i = 0; i < w * h; i++) if (clear[i * 4] === 255 && clear[i * 4 + 1] === 255 && clear[i * 4 + 2] === 255) clear[i * 4 + 3] = 0;
+  const c = toShade(clear, w, h);
+  assert.ok(c.gradient && Math.abs(c.shade[5] - 1) < 1e-6 && Math.abs(c.shade[100 * w + 100] - r.shade[100 * w + 100]) < 1e-6);
+  // the job: a safe program, nothing below the depth
+  const job3 = await cam.buildRouterJob(src, O, device, { name: 'discs' });
+  const tp = checkProgram(job3.gcode, O);
+  assert.ok(tp.cutBounds.minZ >= -4 - 1e-6);
 });

@@ -262,9 +262,8 @@ body.mode-router .sb-pos { display: none; }
 .rt-qlabel { font-size: 11px; font-weight: 600; color: var(--fg2); text-transform: uppercase; letter-spacing: .04em; margin-top: 3px; }
 .rt-qhelp { font-size: 11.5px; color: var(--fg3); line-height: 1.35; }
 .rt-qbit { width: 100%; }
-.rt-seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; }
-.rt-segbtn { background: var(--bg3, var(--bg2)); border: 0; border-right: 1px solid var(--line2); padding: 6px 4px; font-size: 12px; cursor: pointer; color: var(--fg); }
-.rt-segbtn:last-child { border-right: 0; }
+.rt-seg { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; background: var(--line2); border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; }
+.rt-segbtn { background: var(--bg3, var(--bg2)); border: 0; padding: 6px 4px; font-size: 12px; cursor: pointer; color: var(--fg); }
 .rt-segbtn:hover { background: var(--line2); }
 .rt-segbtn.on { background: var(--accent2); color: #fff; font-weight: 600; }
 .rt-more { margin-top: 2px; }

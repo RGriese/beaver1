@@ -9,7 +9,7 @@ import { importSVG } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
 import { worldPolys } from '../core/shapes.js';
 import { mul as geomMul } from '../core/geom.js';
-import { toGray, toInk, looksLikeLineArt, loadImageElement, colorLayers, defaultLayerDepths, colorName } from '../core/image.js';
+import { toGray, toInk, toShade, looksLikeLineArt, loadImageElement, colorLayers, defaultLayerDepths, colorName } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice, PALETTE, hexToRgb } from '../core/settings.js';
 import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
@@ -33,7 +33,7 @@ const OP_INFO = {
 };
 /** The three main carving buttons. 3D cut and High resolution carve are 3D carving; Outline trace engraves the outlines. */
 const QUICK = {
-  q3d: { title: '3D cut', icon: 'cube', op: 'relief', hires: false, styles: true, text: 'Carves the picture in 3D. Choose Normal, Emboss or Raised.' },
+  q3d: { title: '3D cut', icon: 'cube', op: 'relief', hires: false, styles: true, text: 'Carves the picture in 3D. Choose Normal, Emboss, Raised or Shaded.' },
   outline: { title: 'Outline trace', icon: 'trace', op: 'outline', text: 'The bit follows the outlines of the shapes, like drawing with it.' },
   hires: { title: 'High resolution carve', icon: 'fine', op: 'relief', hires: true, styles: true, text: '3D carving with every line 0.085 mm apart (300 dpi): the most detail. Takes longer.' },
 };
@@ -41,11 +41,12 @@ const STYLE_INFO = {
   normal: { title: 'Normal', text: 'The picture is carved into the wood: the darkest parts are deepest.' },
   emboss: { title: 'Emboss', text: 'The picture stands up out of the wood with its shape and shading: dark parts stay high and the light background is carved down to the depth, in a sunken panel the size of the design.' },
   raised: { title: 'Raised', text: 'The picture stands up with a flat top at the surface of the wood, and the background around it is cleared flat to the depth. "Dark / light split" under Picture adjustments sets where the edge is.' },
+  shaded: { title: 'Shaded', text: 'For pictures with colour gradients: the shading of each colour becomes a 3D shape. Darker shading stands up and lighter shading is carved down, so a colour that is lighter in the middle dips down there, and one that is lighter at the sides rises to its darker middle. Each colour\'s shading uses the full depth; the light background is carved down to the depth.' },
 };
 /** End bits that suit each button (and style), the recommended one first. */
 const QUICK_BITS = {
-  q3d: { normal: ['ball-1588', 'ball-3175', 'v60', 'v30', 'flat-3175'], emboss: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'], raised: ['flat-3175', 'flat-2', 'flat-1', 'v60', 'ball-1588'] },
-  hires: { normal: ['v60', 'v30', 'ball-1588', 'flat-1'], emboss: ['v60', 'v30', 'ball-1588', 'flat-1'], raised: ['v60', 'flat-1', 'flat-2', 'flat-3175'] },
+  q3d: { normal: ['ball-1588', 'ball-3175', 'v60', 'v30', 'flat-3175'], emboss: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'], raised: ['flat-3175', 'flat-2', 'flat-1', 'v60', 'ball-1588'], shaded: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'] },
+  hires: { normal: ['v60', 'v30', 'ball-1588', 'flat-1'], emboss: ['v60', 'v30', 'ball-1588', 'flat-1'], raised: ['v60', 'flat-1', 'flat-2', 'flat-3175'], shaded: ['ball-1588', 'v60', 'v30', 'flat-1'] },
   outline: ['v60', 'v30', 'flat-1', 'flat-2', 'flat-3175', 'ball-1588'],
 };
 /** Why this kind of bit, for this button. */
@@ -151,7 +152,8 @@ export class RouterWorkspace {
       pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
     // how the colours are read: photos by brightness, cartoons and logos by their black ink
     this.colorForm = form([
-      { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: o => this.src?.kind === 'image' && o.op !== 'layers' },
+      { key: 'colors', label: 'Read as', type: 'select', options: { brightness: 'Shades of grey (photos)', ink: 'Black lines only (cartoons, logos)' }, show: o => this.src?.kind === 'image' && o.op !== 'layers' && !(o.op === 'relief' && cam.reliefStyle(o) === 'shaded') },
+      { type: 'note', label: 'Shaded 3D reads the shading of each colour, so "Read as" is not used.', show: o => this.src?.kind === 'image' && o.op === 'relief' && cam.reliefStyle(o) === 'shaded' },
     ], O, { prefs: app.prefs, onChange: () => this.changed() });
     this.forms.push(this.colorForm);
     // 4. what to carve
@@ -615,7 +617,7 @@ export class RouterWorkspace {
       : O.op === 'photo'
       ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
       : O.op === 'relief'
-      ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
+      ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ', shaded: 'Shaded: each colour\'s shading becomes 3D, darker standing up and lighter carved down; the background is carved down. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
       : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : ''));
     if (this.rpmIn) this.rpmIn.value = E.rpm;
     this.updateCutNote(E);
@@ -735,7 +737,14 @@ export class RouterWorkspace {
       if (src.kind === 'image') {
         this.O.colors = src.lineArt ? 'ink' : 'brightness';
         this.makeLayers();
-        if (src.lineArt && this.O.op !== 'layers') toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
+        // colour gradients: carve them in 3D by their shading
+        if (src.gradient) {
+          this.O.reliefStyle = 'shaded';
+          if (this.O.op !== 'relief') this.setQuick('q3d'); else this.pickQuickBit(this.quickKey() || 'q3d');
+          toast('This picture has colour gradients, so Beaver carves it in 3D by its shading (3D cut, Shaded): darker shading stands up and lighter shading is carved down. Choose another button or style to carve it differently.', 'info', 12000);
+        }
+        else if (this.O.reliefStyle === 'shaded') this.O.reliefStyle = 'normal';   // chosen for an earlier picture with gradients
+        if (!src.gradient && src.lineArt && this.O.op !== 'layers') toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
       }
       const O = this.O;
       if (src.kind === 'vector') {
@@ -1485,7 +1494,7 @@ export function rotateSource(src, dir) {
     if (src.grayInk) out.grayInk = turn(src.grayInk);
     // colour layers: the picture copy (4 values a pixel) and the colour of each pixel
     const turnN = (a, w, H, n, T) => { const g = new T(w * H * n); for (let y = 0; y < w; y++) for (let x = 0; x < H; x++) { const s = (cw ? (H - 1 - x) * w + y : x * w + (w - 1 - y)) * n, d = (y * H + x) * n; for (let c = 0; c < n; c++) g[d + c] = a[s + c]; } return g; };
-    if (src.lrgba) Object.assign(out, { lrgba: turnN(src.lrgba, src.lw, src.lh, 4, Uint8ClampedArray), lw: src.lh, lh: src.lw });
+    if (src.lrgba) Object.assign(out, { lrgba: turnN(src.lrgba, src.lw, src.lh, 4, Uint8ClampedArray), lw: src.lh, lh: src.lw, shade: undefined });
     if (src.layers) out.layers = { ...src.layers, labels: turnN(src.layers.labels, src.layers.w, src.layers.h, 1, Uint8Array), w: src.layers.h, h: src.layers.w };
   } else {
     const W = src.natW, H = src.natH;                              // Y up, origin at the lower left
@@ -1507,6 +1516,11 @@ function fakeDoc() { const assets = {}; let n = 0; return { assets, addAsset(url
 
 async function pictureSource(name, dataURL) {
   const im = await loadImageElement(dataURL);
+  // colour gradients? (looked for on a small copy; the full shading is worked out when a shaded 3D carving needs it)
+  const ks = Math.min(1, 600 / Math.max(im.naturalWidth, im.naturalHeight)), sw = Math.max(1, Math.round(im.naturalWidth * ks)), sh = Math.max(1, Math.round(im.naturalHeight * ks));
+  const cs = document.createElement('canvas'); cs.width = sw; cs.height = sh;
+  const gs = cs.getContext('2d', { willReadFrequently: true }); gs.drawImage(im, 0, 0, sw, sh);
+  const gradient = toShade(gs.getImageData(0, 0, sw, sh).data, sw, sh).gradient;
   let w = im.naturalWidth, hgt = im.naturalHeight;
   const k = Math.min(1, 3600 / Math.max(w, hgt));   // enough for 300 dpi on designs up to about 300 mm
   w = Math.max(1, Math.round(w * k)); hgt = Math.max(1, Math.round(hgt * k));
@@ -1521,7 +1535,7 @@ async function pictureSource(name, dataURL) {
   const gl = cl.getContext('2d', { willReadFrequently: true }); gl.drawImage(im, 0, 0, lw, lh);
   const lrgba = gl.getImageData(0, 0, lw, lh).data;
   const thumb = h('img', { src: dataURL, alt: name });
-  return { kind: 'image', name, gray, grayInk, lineArt, lrgba, lw, lh, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
+  return { kind: 'image', name, gray, grayInk, lineArt, gradient, lrgba, lw, lh, w, h: hgt, pw: im.naturalWidth, ph: im.naturalHeight, aspect: w / hgt, thumb, natW: im.naturalWidth * 25.4 / 96 };
 }
 
 function vectorSource(name, r) {

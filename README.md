@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.3.2.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.2.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.3.3.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.3.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.3.2.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.2-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.3.2-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.3.3.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.3-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.3.3-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -35,7 +35,7 @@ The left panel walks through the steps from top to bottom:
    * **Outline trace**: the bit follows the outlines of the shapes, like drawing with it.
    * **High resolution carve**: 3D carving with every finishing line 0.085 mm apart (300 dpi), for the most detail. It takes longer.
 
-   3D cut and High resolution carve have three **styles**. **Normal**: the picture is carved into the wood, darkest parts deepest. **Emboss**: the picture stands up out of the wood with its shape and shading, and the light background is carved down to the depth, in a sunken panel the size of the design. **Raised**: the picture stands up with a flat top at the surface, and the background is cleared flat to the depth; **Dark / light split** (Picture adjustments) sets where the edge is.
+   3D cut and High resolution carve have four **styles**. **Normal**: the picture is carved into the wood, darkest parts deepest. **Emboss**: the picture stands up out of the wood with its shape and shading, and the light background is carved down to the depth, in a sunken panel the size of the design. **Raised**: the picture stands up with a flat top at the surface, and the background is cleared flat to the depth; **Dark / light split** (Picture adjustments) sets where the edge is. **Shaded**: for pictures with colour gradients, the shading of each colour becomes a 3D shape. Darker shading stands up and lighter shading is carved down: a colour that is lighter in the middle dips down there (a bowl), and one that is lighter at the sides rises to its darker middle (a dome). Beaver finds each area of one colour, following its gradient, and stretches that area's shading over the full depth, so even a soft gradient becomes a clear shape; flat colours stand by how dark they are (black lines highest) and the light or see-through background is carved down to the depth. When you open a picture with colour gradients, Beaver chooses 3D cut with the Shaded style by itself and says so; pick another button or style to carve it differently.
 
    Each button has its own **End bit for this project** list, with the recommended bit first and a line on what each kind of bit does. 3D cut suggests a 1/16" ball nose (the 60° V‑bit for cartoons, a 1/8" flat end mill for Raised), High resolution carve the 60° V‑bit, Outline trace the 60° V‑bit. With a bit wider than 2 mm, Beaver says so and what would carve finer. A bit you choose stays chosen when you switch buttons, if it suits the new one.
 
@@ -132,11 +132,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.3.2.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.3.3.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.3.2-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.3.3-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -154,7 +154,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.3.2-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.3.3-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).
