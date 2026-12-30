@@ -1,6 +1,6 @@
 // Beaver — application bootstrap and chrome (menus, toolbars, palette, shortcuts).
 import { Doc } from './core/doc.js';
-import { defaultDevice, defaultRouterDevice, defaultPrefs, loadJSON, saveJSON, mergeDefaults, PALETTE, LAYER_MODES } from './core/settings.js';
+import { defaultDevice, defaultRouterDevice, defaultPrefs, loadJSON, saveJSON, mergeDefaults, upgradeRouterDevice, PALETTE, LAYER_MODES } from './core/settings.js';
 import { onFontsChanged, DEFAULT_FONT } from './core/text.js';
 import { Controller } from './machine/controller.js';
 import { View, isTyping } from './ui/view.js';
@@ -18,7 +18,8 @@ class App {
     this.bus = new EventTarget();
     this.prefs = mergeDefaults(defaultPrefs(), loadJSON('prefs', {}));
     this.device = mergeDefaults(defaultDevice(), loadJSON('device', {}));
-    this.routerDevice = mergeDefaults(defaultRouterDevice(), loadJSON('routerDevice', {}));
+    const savedRouter = loadJSON('routerDevice', {});
+    this.routerDevice = upgradeRouterDevice(mergeDefaults(defaultRouterDevice(), savedRouter), savedRouter);
     this.mode = this.prefs.mode === 'laser' ? 'laser' : 'router';
     this.doc = new Doc();
     // the controller always talks with the profile of the workspace that is showing

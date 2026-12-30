@@ -81,8 +81,10 @@ export const DEVICE_PRESETS = {
     width: 400, height: 400, zTravel: 60, origin: 'bl', // usable work area 400 x 400 mm
     baud: 115200, dialect: 'legacy', sMax: 1000, spindleMaxRpm: 12000, spindle: 'speed',
     rapid: 2000, maxSpeed: 2000, zRate: 600, accel: 300, zAccel: 100,
-    zLiftFeed: 300, hopZ: 2.5,   // gentle Z: lifts and lowers at 300 mm/min, 2.5 mm above the material between cuts
-    endLift: 6,                  // when a carve is finished, the bit lifts 6 mm above the material before the head moves
+    zLiftFeed: 300, hopZ: 5,     // gentle Z: lifts and lowers at 300 mm/min, 5 mm above the material between cuts
+    rideZ: 1,                    // over short uncut stretches (white parts) the bit rides 1 mm above the wood
+    endLift: 10,                 // when a carve is finished, the bit lifts 10 mm above the material before the head moves
+    lifts: 2,                    // version of the lift settings (older saved settings are moved up to these heights)
     homing: true, homeOnConnect: false, unlockAfterStop: true,
     transfer: 'buffered', rxBuffer: 120, statusInterval: 250,
     returnToOrigin: true, returnToStart: true,
@@ -173,6 +175,18 @@ export function loadJSON(key, fallback) {
   try { const s = LS && LS.getItem('beamforge.' + key); return s ? JSON.parse(s) : fallback; } catch { return fallback; }
 }
 export function saveJSON(key, value) { try { LS && LS.setItem('beamforge.' + key, JSON.stringify(value)); } catch { /* quota */ } }
+
+/**
+ * Saved router settings from before 0.3.7 kept the bit low between cuts (2.5 mm, 0.2 mm over uncut wood, 6 mm when
+ * finished). Heights still at those old defaults move up to the new ones; heights someone changed stay as they were.
+ */
+export function upgradeRouterDevice(d, saved = {}) {
+  if (!d || !saved || (+saved.lifts || 0) >= 2) return d;
+  if (+saved.hopZ === 2.5) d.hopZ = 5;
+  if (+saved.endLift === 6) d.endLift = 10;
+  d.lifts = 2;
+  return d;
+}
 
 // Deep-merge saved objects over defaults so new settings appear after upgrades.
 export function mergeDefaults(def, saved) {

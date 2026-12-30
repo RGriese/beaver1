@@ -489,6 +489,14 @@ export class RouterWorkspace {
       this.changed();
     };
     kids.push(h('div', { class: 'rt-qlabel' }, 'End bit for this project ', h('span', { style: 'text-transform:none;font-weight:400' }, '(★ recommended)')), sel, h('div', { class: 'rt-qhelp' }, bitWhy(q, cam.reliefStyle(O), O.tool)));
+    if (QUICK[q].styles) {
+      // the finish: lines along X, or cross-hatched (along X, then along Y) for the smoothest floors and edges
+      const cross = O.scan === 'xy';
+      const fin = (k, label, title) => { const b = h('button', { type: 'button', class: 'rt-segbtn' + ((k === 'xy') === cross ? ' on' : ''), 'data-finish': k, title }, label); b.onclick = () => { O.scan = k; this.changed(); }; return b; };
+      kids.push(h('div', { class: 'rt-qlabel' }, 'Finish'),
+        h('div', { class: 'rt-seg' }, fin('x', 'Lines along X', 'One finishing pass in lines along X, like a laser engraver'), fin('xy', 'Cross-hatch', 'After the lines along X, the bit goes over the carving again along Y')),
+        h('div', { class: 'rt-qhelp' }, cross ? 'Cross-hatch: after the lines along X the bit goes over the carving again along Y. It smooths the ridges between lines and the edges they leave, for the cleanest result; it takes about 1.8 times as long.' : 'One finishing pass in lines along X. Choose Cross-hatch for the smoothest floors and edges (about 1.8 times as long).'));
+    }
     P.replaceChildren(...kids);
   }
   highlightOp() {
@@ -763,7 +771,10 @@ export class RouterWorkspace {
           if (this.O.op !== 'relief') this.setQuick('q3d'); else this.pickQuickBit(this.quickKey() || 'q3d');
           toast('This picture has colour gradients, so Beaver carves it in 3D by its shading (3D cut, Shaded): darker shading stands up and lighter shading is carved down. Choose another button or style to carve it differently.', 'info', 12000);
         }
-        else if (this.O.reliefStyle === 'shaded') this.O.reliefStyle = 'normal';   // chosen for an earlier picture with gradients
+        else {
+          if (this.O.reliefStyle === 'shaded') this.O.reliefStyle = 'normal';   // chosen for an earlier picture with gradients
+          const q = this.quickKey(); if (q) this.pickQuickBit(q);             // the bit for this picture (a V-bit for a cartoon)
+        }
         if (!src.gradient && src.lineArt && this.O.op !== 'layers') toast('This picture looks like a cartoon or logo, so Beaver carves its black lines and treats the colours as light. To carve the colours as shades instead, change "Read as" under Picture.', 'info', 10000);
       }
       const O = this.O;
@@ -1404,8 +1415,9 @@ export class RouterWorkspace {
       { key: 'returnToOrigin', label: 'End saved programs at X0 Y0', type: 'check' },
       { type: 'heading', label: 'Z axis (keeps the depth exact)' },
       { key: 'zLiftFeed', label: 'Lift and lower speed', type: 'speed', min: 10, help: 'Every Z move between cuts runs at this speed instead of full speed, so the Z motor does not slip and leave the bit deeper.' },
-      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut. The safe height is used at the start.' },
-      { key: 'endLift', label: 'Lift when finished', type: 'len', min: 1, help: 'When a carve is done, the bit goes straight up this high above the material before the head moves back to the start.' },
+      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut (5 mm unless you change it). Raise it if the bit catches clamps or a board that is not flat; each lift costs a little time. The safe height is used at the start.' },
+      { key: 'rideZ', label: 'Clearance over uncut wood', type: 'len', min: 0.1, max: 5, help: 'While carving in lines, the bit skips short stretches that stay uncut (white parts of a picture) by riding this far above the wood instead of lifting all the way (1 mm unless you change it). Raise it if the bit marks the surface there; lower it to save a little time.' },
+      { key: 'endLift', label: 'Lift when finished', type: 'len', min: 1, help: 'When a carve is done, the bit goes straight up this high above the material (10 mm unless you change it) before the head moves back to the start.' },
       { type: 'heading', label: 'Speeds (for time estimates)' },
       { key: 'rapid', label: 'X/Y top speed', type: 'speed', min: 1 },
       { key: 'zRate', label: 'Z top speed', type: 'speed', min: 1 },

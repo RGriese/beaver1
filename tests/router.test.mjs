@@ -540,11 +540,11 @@ test('gentle on Z: lifts at the lift speed to just above the material, never a f
   const lifts = code.filter(l => /^G1 Z2(\.0+)?( F250)?$/.test(l));
   assert.equal(lifts.length, 2, 'two lifts between the three squares, to 2 mm');
   assert.ok(code.includes(`G1 Z${O.safeZ} F250`), 'the safe height at the start, at the lift speed');
-  // finished: straight up 6 mm above the material before the spindle stops and the head moves
+  // finished: straight up 10 mm above the material before the spindle stops and the head moves
   const m5 = code.indexOf('M5'), lastZ = code.slice(0, m5).findLast(l => /^G1 Z/.test(l));
-  assert.match(lastZ, /^G1 Z6(\.0+)?( F\d+)?$/, 'lifts to 6 mm at the end: ' + lastZ);
+  assert.match(lastZ, /^G1 Z10(\.0+)?( F\d+)?$/, 'lifts to 10 mm at the end: ' + lastZ);
   assert.ok(!code.slice(code.indexOf(lastZ) + 1, m5).some(l => /^G[01] /.test(l)), 'no move between the lift and the spindle stop');
-  assert.equal(cam.endLift({ endLift: 10 }, 5), 10); assert.equal(cam.endLift({}, 8), 8);
+  assert.equal(cam.endLift({ endLift: 10 }, 5), 10); assert.equal(cam.endLift({}, 8), 10); assert.equal(cam.endLift({}, 12), 12); assert.equal(cam.endLift({ endLift: 6 }, 5), 6);
 });
 
 test('after a carve the head goes back to where it started, ready to run it again', async () => {
@@ -607,8 +607,13 @@ test('3D styles: normal carves the picture in, emboss and raised make it stand u
   const ys = [...new Set(hr.chains.filter(c => c.finishing).flatMap(c => c.pts.filter(p => p[2] < -0.05 && Math.abs(p[1] - 15) < 7).map(p => +p[1].toFixed(4))))].sort((a, b) => a - b);   // the lines that cross the disc
   let gap = 0; for (let i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] < 2) gap = Math.max(gap, ys[i] - ys[i - 1]);
   assert.ok(ys.length > 14 / cam.DOT - 5 && gap <= cam.DOT + 1e-4, `high resolution lines ${gap.toFixed(4)} mm apart (${ys.length} lines)`);
-  const normal = await cam.buildRouterJob(src, job({ ...H, hires: false }), device, { name: 'std' });
+  const normal = await cam.buildRouterJob(src, job({ ...H, hires: false, tool: { type: 'ball', dia: 1.588 } }), device, { name: 'std' });
   assert.ok(hr.chains.filter(c => c.finishing).length > normal.chains.filter(c => c.finishing).length, 'more lines than standard');
+  // a V-bit in a standard 3D cut: lines close enough that the ridges between them stay under 0.05 mm (not a share of the bit's width)
+  const vs = await cam.buildRouterJob(src, job({ ...H, hires: false, stepover: 15 }), device, { name: 'vstd' });
+  const vys = [...new Set(vs.chains.filter(c => c.finishing).flatMap(c => c.pts.filter(p => p[2] < -0.05 && Math.abs(p[1] - 15) < 7).map(p => +p[1].toFixed(4))))].sort((a, b) => a - b);
+  let vgap = 0; for (let i = 1; i < vys.length; i++) if (vys[i] - vys[i - 1] < 2) vgap = Math.max(vgap, vys[i] - vys[i - 1]);
+  assert.ok(vgap > 0 && (vgap / 2) / Math.tan(Math.PI / 6) <= cam.V_RIDGE + 0.03, `V-bit lines ${vgap.toFixed(3)} mm apart leave ridges of ${((vgap / 2) / Math.tan(Math.PI / 6)).toFixed(3)} mm`);
 });
 
 test('like a laser engraver: lines along X from the bottom, back and forth, following the highs and lows; outlines by the cut planner', async () => {
@@ -909,4 +914,31 @@ test('drawings made like pictures (many shaded pieces) are read as pictures; pla
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(Math.hypot(x - 60, y - 45) < 30 ? [255, 255, 255, 255] : [247, 148, 29, 255], (y * w + x) * 4);
   const r = toShade(rgba, w, h);
   assert.ok(Math.abs(r.shade[0] - 1) < 1e-6 && r.shade[45 * w + 60] < 0.9, 'orange background lowest, the white disc above it');
+});
+
+test('lift heights: 5 mm between cuts, 1 mm over short uncut stretches, 10 mm when finished; older saved heights move up', async () => {
+  const { upgradeRouterDevice, defaultRouterDevice, mergeDefaults } = await import('../src/js/core/settings.js');
+  const d0 = defaultRouterDevice();
+  assert.equal(d0.hopZ, 5); assert.equal(d0.rideZ, 1); assert.equal(d0.endLift, 10);
+  const old = { hopZ: 2.5, endLift: 6, zLiftFeed: 300 };
+  const up = upgradeRouterDevice(mergeDefaults(defaultRouterDevice(), old), old);
+  assert.deepEqual([up.hopZ, up.endLift, up.rideZ, up.lifts], [5, 10, 1, 2], 'old defaults move up');
+  const mine = { hopZ: 3, endLift: 8 };
+  const kept = upgradeRouterDevice(mergeDefaults(defaultRouterDevice(), mine), mine);
+  assert.deepEqual([kept.hopZ, kept.endLift], [3, 8], 'heights someone chose stay');
+  const again = { hopZ: 2.5, endLift: 6, lifts: 2 };
+  const set = upgradeRouterDevice(mergeDefaults(defaultRouterDevice(), again), again);
+  assert.deepEqual([set.hopZ, set.endLift], [2.5, 6], 'chosen after the upgrade: kept');
+  // a picture with white gaps 2.4 mm wide between dark bars: the bit rides over them, rising at no more than 45° from
+  // where it cut up to the clearance (or halfway across a narrow gap), never lower than 0.2 mm
+  const w = 600, hgt = 300, gray = new Float32Array(w * hgt).fill(1);
+  for (let y = 50; y < 250; y++) for (let x = 0; x < w; x++) if ((x % 64) < 40) gray[y * w + x] = 0;   // 4 mm bars, 2.4 mm gaps (0.1 mm a pixel)
+  const src = { kind: 'image', gray, w, h: hgt, aspect: 2 };
+  const O = { ...cam.defaultCam(), op: 'relief', width: 60, height: 30, depth: 1, passDepth: 2, tool: { type: 'ball', dia: 1.588 }, stockW: 100, stockH: 60, placeX: 10, placeY: 10, origin: 'material', order: 'ltr', artOn: true, cut: { ...cam.defaultCut(), on: false } };
+  for (const [ride, top] of [[undefined, [0.95, 1]], [2, [1.2, 1.6]], [0.2, [0.2, 0.2]]]) {
+    const r = await cam.buildRouterJob(src, O, { ...d0, rideZ: ride }, { name: 'ride' });
+    const zs = r.chains.flatMap(c => c.pts.map(p => p[2])).filter(z => z > 0);
+    const hi = Math.max(...zs), lo = Math.min(...zs);
+    assert.ok(zs.length > 0 && hi >= top[0] - 1e-6 && hi <= top[1] + 1e-6 && lo >= Math.min(0.2, ride ?? 1) - 1e-6, `clearance ${ride ?? 'default'}: rides ${lo.toFixed(2)} to ${hi.toFixed(2)} mm over the gaps`);
+  }
 });

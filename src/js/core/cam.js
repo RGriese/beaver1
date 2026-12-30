@@ -544,7 +544,13 @@ export async function reliefToolpath(src, O, onProgress) {
   const P = (i, j, z) => [i * dx, j * dy, z];
   const scans = O.scan === 'xy' ? ['x', 'y'] : [O.scan === 'y' ? 'y' : 'x'];
   // finishing lines: the overlap setting, or for high resolution every grid line (no more than 0.085 mm apart, 300 dpi)
-  const finishStep = dv => O.hires ? Math.max(1, Math.floor(DOT / dv + 1e-9)) : Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / dv));
+  // a V-bit leaves a ridge between neighbouring lines as tall as half the gap divided by tan(half angle): the lines are
+  // set close enough that the ridges stay under 0.05 mm (a share of the bit's top width left 0.2 mm ridges and
+  // jagged edges); a ball nose leaves almost no ridge at the overlap setting
+  const vGap = O.tool.type === 'vbit' ? Math.max(0, +O.tool.tip || 0) + 2 * V_RIDGE * Math.tan(Math.max(1, Math.min(179, +O.tool.angle || 60)) / 2 * Math.PI / 180) : Infinity;
+  const finishStep = dv => O.hires ? Math.max(1, Math.floor(DOT / dv + 1e-9))
+    : vGap < Infinity ? Math.max(1, Math.floor(Math.min((+O.stepover || 15) / 100 * dia, vGap) / dv + 1e-9))
+    : Math.max(1, Math.round((+O.stepover || 15) / 100 * dia / dv));
   // carve out and colour layers have flat floors: the passes cut them finished, with nothing left for a last pass
   const flat = O.op === 'pocket' || O.op === 'layers';
   const ltr = inLines(O), oneWay = ltr && O.lineDir !== 'zigzag';
@@ -554,8 +560,9 @@ export async function reliefToolpath(src, O, onProgress) {
   const ordered = (s, lines) => top && s === 'x' ? lines.slice().reverse() : lines;
   const fwdOf = (s, idx) => { const nat = !(top && s === 'y'); return oneWay ? nat : (idx % 2 === 0) === nat; };
   const roughStep = dv => flat ? finishStep(dv) : Math.max(1, Math.round((+O.roughStepover || 40) / 100 * dia / dv));
-  // over white parts between cuts the bit rides just clear of the surface, so it never scuffs the wood
-  const CLEAR = 0.2, clear = z => z >= -0.02 ? CLEAR : z;
+  // over white parts between cuts the bit rides clear of the surface (1 mm unless the machine settings say otherwise),
+  // so it does not mark wood that is not perfectly flat
+  const CLEAR = rideHeight(O), clear = z => z >= -0.02 ? CLEAR : z;
   // line geometry helpers for a scan direction: "u" runs along the line, "v" steps between lines
   const geo = s => s === 'x'
     ? { nu: cols, nv: rows, du: dx, dv: dy, pt: (u, v, z) => P(u, v, z), z: (u, v) => at(u, v) }
@@ -612,7 +619,7 @@ export async function reliefToolpath(src, O, onProgress) {
           const hop = Math.hypot(b[0] - a[0], b[1] - a[1]);
           if (hop <= Math.max(2 * dia, 3 * g.dv * vstep)) {
             const link = linkAlong(a, b, (x, y) => clear(Math.max(Math.min(0, sampleZc(S, x, y) + leave), lv)), Math.min(dx, dy));
-            chain.pts = rdp3([...link, ...r.pts], tol);
+            chain.pts = rdp3(tentRides([a, ...link, ...r.pts], CLEAR).slice(1), tol);
             chain.continue = true;
           }
         }
@@ -651,7 +658,7 @@ export async function reliefToolpath(src, O, onProgress) {
         const end = Math.min(g.nu - 1, e);
         const pts = [];
         for (let m = a; m <= end; m++) { const u = fwd ? m : g.nu - 1 - m; pts.push(g.pt(u, v, clear(zs[m]))); }
-        runs.push({ pts: rdp3(pts, tol), v });
+        runs.push({ pts: rdp3(tentRides(pts, CLEAR), tol), v });
         k = end + 1;
       }
     });
@@ -662,7 +669,7 @@ export async function reliefToolpath(src, O, onProgress) {
       if (prev) {
         const a = prev.pts[prev.pts.length - 1], b = r.pts[0];
         if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= Math.max(2 * dia, 3 * g.dv * vstep, 3)) {
-          chain.pts = rdp3([...linkAlong(a, b, (x, y) => clear(Math.min(0, sampleZc(S, x, y))), Math.min(dx, dy)), ...r.pts], tol);
+          chain.pts = rdp3(tentRides([a, ...linkAlong(a, b, (x, y) => clear(Math.min(0, sampleZc(S, x, y))), Math.min(dx, dy)), ...r.pts], CLEAR).slice(1), tol);
           chain.continue = true;
         }
       }
@@ -710,7 +717,7 @@ export async function photoToolpath(src, O, onProgress) {
   const dmax = photoMaxDepth(O);
   const flat = grooveDepth(O.tool, 1) === null;
   if (O.tool.type !== 'vbit') warnings.push(flat ? 'Photo engraving needs a V-bit (30° is best): a flat end mill cuts the same width everywhere, so it can only vary the depth.' : 'Photo engraving is sharpest with a 30° V-bit; a ball nose works but shows less detail.');
-  const lift = 0.3;                   // white areas: the bit lifts just clear of the surface
+  const lift = rideHeight(O);         // white areas: the bit lifts clear of the surface
   const zFor = v => {
     const k = O.finish === 'painted' ? v : 1 - v; // share of the surface to groove
     if (k < 0.03) return lift;
@@ -732,7 +739,7 @@ export async function photoToolpath(src, O, onProgress) {
     }
     if (oneWay) { if (n > 0) { chains.push({ pts, approach: 1, finishing: true }); pts = []; } }
     else if (n > 0) { const e = line[0]; pts.push([e[0], e[1], Math.max(lift, e[2])]); } // step to the next line just above the surface
-    pts.push(...rdp3(line, 0.008));
+    pts.push(...rdp3(tentRides(line, lift), 0.008));
     if (n % 40 === 0) { onProgress && onProgress(n / lines, 'Engraving lines…'); await tick(); }
   }
   if (pts.length) chains.push({ pts, approach: 1, finishing: true });
@@ -745,6 +752,28 @@ function sampleZc(S, x, y) {
   const i = Math.max(0, Math.min(S.cols - 1, Math.round(x / S.dx))), j = Math.max(0, Math.min(S.rows - 1, Math.round(y / S.dy)));
   return S.zc(j * S.cols + i);
 }
+/**
+ * Over a stretch the bit rides across (points at the ride height), rise no steeper than 45° from where it last cut and
+ * come down the same way: wide gaps get the full clearance, hair-thin ones between close lines only a little (never
+ * under 0.2 mm), so the clearance costs little time. Works on dense points, before they are simplified.
+ */
+function tentRides(pts, ride) {
+  const low = Math.min(ride, 0.2), n = pts.length;
+  if (ride <= low || n < 3) return pts;
+  const isRide = p => Math.abs(p[2] - ride) < 1e-9, d = new Float64Array(n).fill(Infinity);
+  for (let k = 0, run = Infinity; k < n; k++) {
+    if (!isRide(pts[k])) { run = 0; continue; }
+    if (k) run += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    d[k] = run;
+  }
+  for (let k = n - 1, run = Infinity; k >= 0; k--) {
+    if (!isRide(pts[k])) { run = 0; continue; }
+    if (k < n - 1) run += Math.hypot(pts[k][0] - pts[k + 1][0], pts[k][1] - pts[k + 1][1]);
+    if (run < d[k]) d[k] = run;
+  }
+  return pts.map((p, k) => (isRide(p) && d[k] < ride ? [p[0], p[1], Math.max(low, d[k])] : p));
+}
+
 function linkAlong(a, b, zf, step) {
   const L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / step));
   const out = [];
@@ -1230,9 +1259,14 @@ export function adaptSpindle(text, mode) {
 }
 
 /** Z lift and lower speed (mm/min) and the lift between cuts (mm above the material), unless the machine settings say otherwise. */
-export const ZLIFT_FEED = 300, HOP_Z = 2.5;
+export const ZLIFT_FEED = 300, HOP_Z = 5;
 /** How high above the material the bit lifts when a carve is finished, before the head moves away (mm). */
-export const END_LIFT = 6;
+export const END_LIFT = 10;
+/** How far above the surface the bit rides over short stretches left uncut (white parts) while carving (mm). */
+export const RIDE_Z = 1;
+export const rideHeight = O => Math.min(5, Math.max(0.1, +O?.rideZ > 0 ? +O.rideZ : RIDE_Z));
+/** The tallest ridge a V-bit may leave between neighbouring lines in 3D carving (mm). */
+export const V_RIDGE = 0.05;
 export const endLift = (device = {}, safeZ = 5) => Math.max(+safeZ || 0, +device.endLift > 0 ? +device.endLift : END_LIFT);
 
 export function routerGcode(chains, O, device = {}, meta = {}) {
@@ -1277,7 +1311,8 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
     const dz = Math.abs(z - cz) > 5e-4 ? r3(z) - cz : 0, len = Math.hypot(ex, ey, dz);
     // the feed along the move, so that Z goes no faster than the plunge speed down or the lift speed up
     let f = feed;
-    const cap = dz < -1e-6 ? plunge * len / -dz : dz > 1e-6 ? zLift * len / dz : Infinity;
+    const air = dz < -1e-6 && z >= -1e-6;                   // coming down through the air, above the material
+    const cap = dz < -1e-6 ? (air ? Math.max(plunge, zLift) : plunge) * len / -dz : dz > 1e-6 ? zLift * len / dz : Infinity;
     if (cap < f) f = cap >= 20 ? Math.floor(cap / 10) * 10 : Math.max(1, Math.floor(cap));
     // only what is written moves the machine: an axis left out stays where it was written last, so tiny steps
     // add up and get written instead of being lost
@@ -1654,6 +1689,7 @@ const fmtN = v => String(Math.round(v * 100) / 100);
 
 export async function buildRouterJob(src, O, device, meta = {}, onProgress) {
   let res;
+  if (device && +device.rideZ > 0 && !(+O.rideZ > 0)) O = { ...O, rideZ: +device.rideZ };   // the machine's clearance over uncut wood
   if (O.artOn === false) res = { chains: [], warnings: [] };        // layer 1 switched off
   else if (O.op !== 'photo' && cutInLines(O)) res = await lineCarving(src, O, onProgress);
   else if (O.op === 'layers') res = await layersToolpath(src, O, onProgress);
