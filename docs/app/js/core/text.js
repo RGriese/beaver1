@@ -37,8 +37,15 @@ export function registerFacesDone() { notify(); }
 // Register a font from raw bytes (e.g. user picked a .ttf file). Returns family name.
 export function registerFontBuffer(buf) {
   const font = parseFont(buf);
-  const family = font.names.fontFamily?.en || Object.values(font.names.fontFamily || {})[0] || 'Custom font';
-  const style = font.names.fontSubfamily?.en || 'Regular';
+  // names sit at the top in older opentype.js, under windows / macintosh / unicode in newer ones
+  const name = key => {
+    for (const t of [font.names, font.names.windows, font.names.macintosh, font.names.unicode]) {
+      const v = t?.[key]; if (v) return v.en || Object.values(v)[0];
+    }
+    return '';
+  };
+  const family = name('fontFamily') || 'Custom font';
+  const style = name('fontSubfamily') || 'Regular';
   registerFace(family, style, async () => buf);
   const st = registry.get(family).styles[normStyle(style)];
   st.font = font;

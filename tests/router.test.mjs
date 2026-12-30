@@ -942,3 +942,40 @@ test('lift heights: 5 mm between cuts, 1 mm over short uncut stretches, 10 mm wh
     assert.ok(zs.length > 0 && hi >= top[0] - 1e-6 && hi <= top[1] + 1e-6 && lo >= Math.min(0.2, ride ?? 1) - 1e-6, `clearance ${ride ?? 'default'}: rides ${lo.toFixed(2)} to ${hi.toFixed(2)} mm over the gaps`);
   }
 });
+
+test('hand carved: V walls meeting in a crease down each stroke, fitted to the depth, never steeper than the V-bit, shank clear', async () => {
+  // the walls: the widest stroke reaches the depth, unless the bit needs wider walls
+  const v60 = { type: 'vbit', dia: 1.7, angle: 60, tip: 0 }, v606 = { type: 'vbit', dia: 6, angle: 60, tip: 0 }, v90 = { type: 'vbit', dia: 6, angle: 90, tip: 0 };
+  let w = cam.carvedWalls(5, 3, v606); assert.equal(w.limit, 'depth'); assert.ok(Math.abs(w.crease - 3) < 1e-9 && Math.abs(w.tan - 5 / 3) < 1e-9);
+  w = cam.carvedWalls(2, 3, v90); assert.equal(w.limit, 'bit'); assert.ok(Math.abs(w.angle - 90) < 1e-6 && Math.abs(w.crease - 2) < 1e-9, 'walls no steeper than the 90° V');
+  w = cam.carvedWalls(2, 3, v60); assert.equal(w.limit, 'shank');
+  const cone = cam.vbitConeDepth(v60), Rs = cam.shankRadius(v60);
+  assert.ok(w.tan >= Rs / cone - 1e-9 && w.crease > cone, `deeper than the V (${w.crease.toFixed(2)} mm), with walls the 1/8" shank clears`);
+  w = cam.carvedWalls(1.2, 3, v60); assert.ok(Math.abs(w.crease - cone) < 1e-9, 'a stroke narrower than the shank: the crease stops at the end of the V');
+  // a bar 4 mm wide and a square 10 mm wide, typed as shapes: walls rise from every edge to a crease down the middle
+  const rect = (x0, y0, x1, y1) => ({ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const O = job({ op: 'relief', reliefStyle: 'carved', width: 60, height: 30, depth: 3, passDepth: 1, tool: v606 });
+  const src = { kind: 'vector', polys: [rect(5, 8, 45, 12), rect(48, 10, 58, 20)], aspect: 2 };
+  const S = await cam.reliefSurface(src, O);
+  const { cols, dx, dy, T } = S, at = (x, y) => T[Math.round(y / dy) * cols + Math.round(x / dx)], gx = x => Math.round(x / dx) * dx, gy = y => Math.round(y / dy) * dy;
+  assert.equal(S.carved.limit, 'depth'); assert.ok(Math.abs(S.carved.width - 10) < 0.1, 'the widest stroke is the 10 mm square');
+  const k = 1 / S.carved.tan;
+  for (const [x, y] of [[25, 10], [25, 9], [25, 8.5], [20, 11.2], [6, 9], [53, 15], [50, 12]]) {
+    const inSq = x >= 48, d = inSq ? Math.min(gx(x) - 48, 58 - gx(x), gy(y) - 10, 20 - gy(y)) : Math.min(gx(x) - 5, 45 - gx(x), gy(y) - 8, 12 - gy(y));
+    assert.ok(Math.abs(at(x, y) + Math.min(3, d * k)) < 1e-3, `depth at (${x}, ${y}): ${at(x, y).toFixed(3)}, expected ${(-Math.min(3, d * k)).toFixed(3)}`);
+  }
+  assert.ok(at(30, 5) === 0 && at(46.5, 15) === 0, 'nothing cut outside the shapes');
+  assert.ok(Math.abs(T.reduce((a, b) => Math.min(a, b), 0) + 3) < 0.01, 'the square reaches the depth, and nothing goes deeper');
+  // the carving: never deeper than the depth, the V-bit allowed past its V without the "too deep" warning
+  const r = await cam.buildRouterJob(src, O, device, { name: 'carved' });
+  checkProgram(r.gcode, O);
+  assert.ok(r.carved && r.chains.length > 0);
+  const deep = job({ ...O, tool: v60 });
+  assert.ok(!cam.checkCutting(deep, device).some(c => /point is only/.test(c.msg)), 'no "deeper than the V" warning for hand carved');
+  assert.ok(cam.checkCutting({ ...deep, reliefStyle: 'normal' }, device).some(c => /point is only/.test(c.msg)), 'still warned in other styles');
+  // a picture of the same shapes (black on white) gives the same carving, to within a grid cell
+  const pw = 600, ph = 300, gray = new Float32Array(pw * ph).fill(1);
+  for (let j = 0; j < ph; j++) for (let i = 0; i < pw; i++) { const x = (i + 0.5) / 10, y = 30 - (j + 0.5) / 10; if ((x > 5 && x < 45 && y > 8 && y < 12) || (x > 48 && x < 58 && y > 10 && y < 20)) gray[j * pw + i] = 0; }
+  const P = await cam.reliefSurface({ kind: 'image', gray, w: pw, h: ph, aspect: 2 }, O);
+  assert.ok(Math.abs(P.carved.width - 10) < 0.25 && Math.abs(P.T[Math.round(10 / P.dy) * P.cols + Math.round(25 / P.dx)] - at(25, 10)) < 0.15, 'a picture carves like the drawing');
+});

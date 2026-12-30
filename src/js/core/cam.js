@@ -143,7 +143,8 @@ export function checkCutting(O, device = {}) {
   else if (chip > hi * 1.5) out.push({ level: 'danger', msg: `Chip load ${fmt(chip)} mm is far too high: this can snap the bit. Lower the feed or raise the rpm.` });
   else if (chip > hi * 1.05) out.push({ level: 'warn', msg: `Chip load ${fmt(chip)} mm is high: risk of chipping or breaking the bit. Lower the feed or raise the rpm.` });
   const cone = vbitConeDepth(tool), depth = Math.abs(+O.depth || 0);
-  if (O.op !== 'photo' && depth > cone + 0.01) out.push({ level: 'warn', msg: `This V-bit is ${fmtLen(+tool.dia)} wide, so its point is only ${(Math.round(cone * 100) / 100)} mm long. Deeper than that, its straight part cuts too and the lines come out wider than planned. Set the depth to ${(Math.floor(cone * 100) / 100)} mm or less.` });
+  // hand carved: the point cuts sloping walls, so the carving may go deeper than the V (carvedWalls keeps the shank clear)
+  if (O.op !== 'photo' && !(O.op === 'relief' && reliefStyle(O) === 'carved') && depth > cone + 0.01) out.push({ level: 'warn', msg: `This V-bit is ${fmtLen(+tool.dia)} wide, so its point is only ${(Math.round(cone * 100) / 100)} mm long. Deeper than that, its straight part cuts too and the lines come out wider than planned. Set the depth to ${(Math.floor(cone * 100) / 100)} mm or less.` });
   const pd = +O.passDepth || 0, dia = +tool.dia || 3.175;
   if (pd > sug.passDepth * 2 || pd > dia) out.push({ level: 'danger', msg: `${pd} mm per pass is much deeper than the suggested ${sug.passDepth} mm: high risk of breaking the bit.` });
   else if (pd > sug.passDepth * 1.25) out.push({ level: 'warn', msg: `${pd} mm per pass is deeper than the suggested ${sug.passDepth} mm.` });
@@ -365,12 +366,39 @@ const tick = () => new Promise(r => setTimeout(r, 0));
  * without cutting below the target anywhere under the cutter.
  */
 /**
- * 3D carving styles. normal: the picture is carved in, darkest deepest. emboss: it stands up with its shape and
- * shading, the light background carved down. raised: it stands up with a flat top, the background cleared flat.
- * shaded: for colour gradients, each colour's shading becomes a 3D shape, darker standing up and lighter carved
- * down (see toShade), the light background carved down.
+ * 3D carving styles. normal: the picture is carved in, darkest deepest. carved: like hand-carved lettering, each dark
+ * shape is cut in with two sloping walls meeting in a sharp crease down the middle (see carvedWalls). emboss: it
+ * stands up with its shape and shading, the light background carved down (older; no longer a button). raised: it
+ * stands up with a flat top, the background cleared flat. shaded: for colour gradients, each colour's shading becomes
+ * a 3D shape, darker standing up and lighter carved down (see toShade), the light background carved down.
  */
-export const RELIEF_STYLES = { normal: 'Normal', emboss: 'Emboss', raised: 'Raised', shaded: 'Shaded' };
+export const RELIEF_STYLES = { normal: 'Normal', carved: 'Hand carved', emboss: 'Emboss', raised: 'Raised', shaded: 'Shaded' };
+
+/** The round shank above a V-bit's point: 1/8" on small bits, as wide as the bit on bigger ones (radius, mm). */
+export const shankRadius = tool => Math.max((+tool?.dia || 3.175) / 2, 3.175 / 2);
+
+/**
+ * Hand carved: the walls of every stroke slope in at one angle for the whole design and meet in a crease, so wider
+ * strokes go deeper, like hand-carved lettering. halfWidth is half the width of the widest stroke (mm). The walls are
+ * set so that stroke just reaches the depth, but never steeper than a V-bit's own V (its point cuts and its sides stay
+ * clear of the walls), and, where the crease goes deeper than the V is long, shallow enough that the round shank
+ * above the V clears them. Returns { tan: across per down, angle: between the walls (deg), crease: deepest (mm),
+ * limit: 'depth' | 'bit' | 'shank' }.
+ */
+export function carvedWalls(halfWidth, depth, tool = {}) {
+  const D = Math.max(0.01, Math.abs(+depth || 0)), w = Math.max(1e-6, +halfWidth || 0);
+  let tan = w / D, limit = 'depth';
+  if (tool.type === 'vbit') {
+    const bitTan = Math.tan(Math.max(1, Math.min(179, +tool.angle || 60)) * Math.PI / 360), cone = vbitConeDepth(tool);
+    if (tan < bitTan) { tan = bitTan; limit = 'bit'; }
+    if (w / tan > cone + 1e-9) {
+      const Rs = shankRadius(tool);
+      if (w <= Rs) { tan = w / cone; limit = 'shank'; }              // the crease just reaches the end of the V
+      else if (tan < Rs / cone) { tan = Rs / cone; limit = 'shank'; }
+    }
+  }
+  return { tan, angle: 2 * Math.atan(tan) * 180 / Math.PI, crease: Math.min(D, w / tan), limit };
+}
 export const reliefStyle = O => RELIEF_STYLES[O.reliefStyle] ? O.reliefStyle : O.darkIsDeep === false ? 'emboss' : 'normal';
 
 /**
@@ -458,7 +486,9 @@ export async function reliefSurface(src, O, onProgress) {
   const g = src.shapes ? null : src.polys ? rasterizePolys(src.polys, W, H, cols, rows) : prepareGray(src, cols, rows, O);
   if (g && src.polys) for (let p = 0; p < (O.smooth | 0); p++) boxBlur(g, cols, rows);
   const style = reliefStyle(O), cut = +O.threshold || 0.5;
-  if (g) for (let j = 0; j < rows; j++) {
+  let carved = null;
+  if (g && style === 'carved') { carved = await carvedHeights(T, g, src, O, cols, rows, dx, dy, warnings); }
+  else if (g) for (let j = 0; j < rows; j++) {
     const srcRow = (rows - 1 - j) * cols; // grid row j counts from the bottom (Y up)
     for (let i = 0; i < cols; i++) {
       const v = g[srcRow + i];   // 0 = black, 1 = white
@@ -493,7 +523,102 @@ export async function reliefSurface(src, O, onProgress) {
     for (const j of rowList) { for (let i = 0; i < cols; i++) zc(j * cols + i); done++; if (performance.now() - t0 > 60) { t0 = performance.now(); onProgress && onProgress(0.6 * done / total, 'Compensating for the cutter shape…'); await tick(); } }
     for (const i of colList) { for (let j = 0; j < rows; j++) zc(j * cols + i); done++; if (performance.now() - t0 > 60) { t0 = performance.now(); onProgress && onProgress(0.6 * done / total, 'Compensating for the cutter shape…'); await tick(); } }
   };
-  return { cols, rows, dx, dy, T, Zc, zc, prepare, warnings };
+  return { cols, rows, dx, dy, T, Zc, zc, prepare, warnings, carved };
+}
+
+/**
+ * Hand carved: fills T with V-shaped strokes. Each dark point (a filled shape of a drawing or font) goes down by its
+ * distance to the nearest edge, at the wall angle of carvedWalls, so the walls meet in a sharp crease down the middle
+ * of each stroke and corners get crisp facets. Distances are worked out on the grid (exact Euclidean) and, for
+ * drawings and fonts, refined to the exact distance from the outlines.
+ */
+async function carvedHeights(T, g, src, O, cols, rows, dx, dy, warnings) {
+  const cut = +O.threshold || 0.5, depth = Math.abs(+O.depth || 0), cell = (dx + dy) / 2;
+  const closed = src.polys ? src.polys.filter(p => p.closed && p.pts.length > 2) : null;
+  const pc = cols + 2, pr = rows + 2, inside = new Uint8Array(pc * pr);   // with an outside border
+  if (closed) {
+    const ins = insideGrid(closed, cols, rows, dx, dy);
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) inside[(j + 1) * pc + i + 1] = ins[j * cols + i];
+  } else for (let j = 0; j < rows; j++) {
+    const srcRow = (rows - 1 - j) * cols;                                   // grid row j counts from the bottom (Y up)
+    for (let i = 0; i < cols; i++) inside[(j + 1) * pc + i + 1] = g[srcRow + i] < cut ? 1 : 0;
+  }
+  await tick();
+  const { dist: D, near: NR } = featureField(inside, pc, pr);
+  await tick();
+  const dist = new Float32Array(cols * rows);
+  let edges = null, buckets = null, B = 0;
+  if (closed) {
+    // the outline edges near each point's nearest outside grid point hold its nearest edge
+    B = 2 * cell; buckets = new Map(); edges = [];
+    for (const p of closed) for (let k = 0, n = p.pts.length; k < n; k++) {
+      const [ax, ay] = p.pts[k], [bx, by] = p.pts[(k + 1) % n], e = edges.length / 4;
+      edges.push(ax, ay, bx, by);
+      const i0 = Math.floor(Math.min(ax, bx) / B), i1 = Math.floor(Math.max(ax, bx) / B), j0 = Math.floor(Math.min(ay, by) / B), j1 = Math.floor(Math.max(ay, by) / B);
+      for (let ii = i0; ii <= i1; ii++) for (let jj = j0; jj <= j1; jj++) { const key = ii * 1048576 + jj; let l = buckets.get(key); if (!l) buckets.set(key, l = []); l.push(e); }
+    }
+  }
+  let t0 = performance.now(), dMax = 0;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const pi = (j + 1) * pc + i + 1; if (!inside[pi]) continue;
+      const dc = D[pi];                      // to the nearest outside grid point, in cells
+      let d = (dc - 0.5) * cell;             // the edge is about halfway there
+      if (closed) {
+        const n = NR[pi], ox = ((n % pc) - 1) * dx, oy = (Math.floor(n / pc) - 1) * dy, x = i * dx, y = j * dy, r = 1.6 * cell;
+        let best = Infinity;
+        for (let ii = Math.floor((ox - r) / B), i1 = Math.floor((ox + r) / B); ii <= i1; ii++) for (let jj = Math.floor((oy - r) / B), j1 = Math.floor((oy + r) / B); jj <= j1; jj++) {
+          const l = buckets.get(ii * 1048576 + jj); if (!l) continue;
+          for (const e of l) {
+            const ax = edges[4 * e], ay = edges[4 * e + 1], vx = edges[4 * e + 2] - ax, vy = edges[4 * e + 3] - ay, L = vx * vx + vy * vy;
+            const t = L > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / L)) : 0;
+            const ex = ax + t * vx - x, ey = ay + t * vy - y, d2 = ex * ex + ey * ey;
+            if (d2 < best) best = d2;
+          }
+        }
+        best = Math.sqrt(best);
+        if (best >= (dc - 1.6) * cell && best <= (dc + 0.1) * cell) d = best;   // keep it only if it agrees with the grid
+      }
+      dist[j * cols + i] = d = Math.max(0, d);
+      if (d > dMax) dMax = d;
+    }
+    if (performance.now() - t0 > 60) { t0 = performance.now(); await tick(); }
+  }
+  if (!(dMax > 0)) { warnings.push('Hand carved needs dark, filled shapes, such as letters: nothing in this picture is dark enough to carve. Check "Dark / light split" under Picture.'); return null; }
+  const W = carvedWalls(dMax, depth, O.tool || {});
+  for (let c = 0; c < dist.length; c++) if (dist[c] > 0) T[c] = -Math.min(depth, dist[c] / W.tan);
+  return { ...W, width: 2 * dMax };
+}
+
+/** Like distanceField, with the nearest outside cell of every cell (its index). The grid needs an outside border. */
+function featureField(inside, cols, rows) {
+  const N = cols * rows, n = Math.max(cols, rows), INF = 1e20;
+  const g = new Float64Array(N), near = new Int32Array(N), tmp = new Int32Array(n);
+  const f = new Float64Array(n), d = new Float64Array(n), w = new Int32Array(n), v = new Int32Array(n), z = new Float64Array(n + 1);
+  const pass = len => {
+    let k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+    for (let q = 1; q < len; q++) {
+      let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= z[k]) { k--; s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]); }
+      k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) { while (z[k + 1] < q) k++; d[q] = (q - v[k]) ** 2 + f[v[k]]; w[q] = v[k]; }
+  };
+  for (let x = 0; x < cols; x++) {
+    for (let y = 0; y < rows; y++) f[y] = inside[y * cols + x] ? INF : 0;
+    pass(rows);
+    for (let y = 0; y < rows; y++) { g[y * cols + x] = d[y]; near[y * cols + x] = w[y]; }   // the row of the nearest outside cell in this column
+  }
+  const dist = new Float32Array(N);
+  for (let y = 0; y < rows; y++) {
+    const o = y * cols;
+    for (let x = 0; x < cols; x++) f[x] = g[o + x];
+    pass(cols);
+    for (let x = 0; x < cols; x++) { dist[o + x] = Math.sqrt(d[x]); tmp[x] = near[o + w[x]] * cols + w[x]; }
+    for (let x = 0; x < cols; x++) near[o + x] = tmp[x];
+  }
+  return { dist, near };
 }
 
 /** Ramer–Douglas–Peucker on 3D points. */
@@ -682,7 +807,7 @@ export async function reliefToolpath(src, O, onProgress) {
   if (roughed && leave === 0 && !flat) warnings.push('Stock to leave is 0: the finishing pass re-traces the last roughing level.');
   if (!(-minZ > 0.001)) warnings.push('The picture produced no depth (is it blank, or is "dark is deep" the wrong way round?).');
   const g0 = geo(scans[0]);
-  return { chains, warnings, surface: S, minZ, interval: finishStep(g0.dv) * g0.dv };
+  return { chains, warnings, surface: S, minZ, interval: finishStep(g0.dv) * g0.dv, carved: S.carved };
 }
 
 // ---------------------------------------------------------------- photo engraving

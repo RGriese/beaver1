@@ -7,11 +7,12 @@ import { parseToolpath, estimateToolpath } from '../core/gcode3d.js';
 import { formatDuration } from '../core/estimate.js';
 import { importSVG, svgLooksLikePicture } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
-import { worldPolys } from '../core/shapes.js';
+import { worldPolys, makeShape } from '../core/shapes.js';
+import { fontFamilies, isSingleLine, registerFontBuffer, whenFontsIdle, onFontsChanged } from '../core/text.js';
 import { mul as geomMul } from '../core/geom.js';
 import { toGray, toInk, toShade, looksLikeLineArt, loadImageElement, colorLayers, defaultLayerDepths, colorName } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice, PALETTE, hexToRgb } from '../core/settings.js';
-import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial } from '../platform.js';
+import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial, canAskLocalFonts, allowLocalFonts } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
 import { SerialTransport } from '../machine/transport.js';
 import { createViewer } from './viewer3d.js';
@@ -33,26 +34,30 @@ const OP_INFO = {
 };
 /** The three main carving buttons. 3D cut and High resolution carve are 3D carving; Outline trace engraves the outlines. */
 const QUICK = {
-  q3d: { title: '3D cut', icon: 'cube', op: 'relief', hires: false, styles: true, text: 'Carves the picture in 3D. Choose Normal, Emboss, Raised or Shaded.' },
+  q3d: { title: '3D cut', icon: 'cube', op: 'relief', hires: false, styles: true, text: 'Carves the picture in 3D. Choose Normal, Hand carved, Raised or Shaded.' },
   outline: { title: 'Outline trace', icon: 'trace', op: 'outline', text: 'The bit follows the outlines of the shapes, like drawing with it.' },
   hires: { title: 'High resolution carve', icon: 'fine', op: 'relief', hires: true, styles: true, text: '3D carving with every line 0.085 mm apart (300 dpi): the most detail. Takes longer.' },
 };
 const STYLE_INFO = {
   normal: { title: 'Normal', text: 'The picture is carved into the wood: the darkest parts are deepest.' },
-  emboss: { title: 'Emboss', text: 'The picture stands up out of the wood with its shape and shading: dark parts stay high and the light background is carved down to the depth, in a sunken panel the size of the design.' },
+  carved: { title: 'Hand carved', text: 'Like hand-carved lettering: each letter or shape is cut into the wood with two sloping walls that meet in a sharp crease down the middle of every stroke. Wider strokes go deeper and corners get crisp facets. Made for text and fonts; use a V-bit.' },
   raised: { title: 'Raised', text: 'The picture stands up with a flat top at the surface of the wood, and the background around it is cleared flat to the depth. "Dark / light split" under Picture adjustments sets where the edge is.' },
   shaded: { title: 'Shaded', text: 'For pictures with colour gradients: the shading of each colour becomes a 3D shape. Darker shading stands up and lighter shading is carved down, so a colour that is lighter in the middle dips down there, and one that is lighter at the sides rises to its darker middle. Each colour\'s shading uses the full depth; the light background is carved down to the depth.' },
 };
 /** End bits that suit each button (and style), the recommended one first. */
 const QUICK_BITS = {
-  q3d: { normal: ['ball-1588', 'ball-3175', 'v60', 'v30', 'flat-3175'], emboss: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'], raised: ['flat-3175', 'flat-2', 'flat-1', 'v60', 'ball-1588'], shaded: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'] },
-  hires: { normal: ['v60', 'v30', 'ball-1588', 'flat-1'], emboss: ['v60', 'v30', 'ball-1588', 'flat-1'], raised: ['v60', 'flat-1', 'flat-2', 'flat-3175'], shaded: ['ball-1588', 'v60', 'v30', 'flat-1'] },
+  q3d: { normal: ['ball-1588', 'ball-3175', 'v60', 'v30', 'flat-3175'], carved: ['v60', 'v90', 'v60-6', 'v30', 'ball-1588'], raised: ['flat-3175', 'flat-2', 'flat-1', 'v60', 'ball-1588'], shaded: ['ball-1588', 'ball-3175', 'v60', 'flat-3175'] },
+  hires: { normal: ['v60', 'v30', 'ball-1588', 'flat-1'], carved: ['v60', 'v90', 'v60-6', 'v30', 'ball-1588'], raised: ['v60', 'flat-1', 'flat-2', 'flat-3175'], shaded: ['ball-1588', 'v60', 'v30', 'flat-1'] },
   outline: ['v60', 'v30', 'flat-1', 'flat-2', 'flat-3175', 'ball-1588'],
 };
 /** Why this kind of bit, for this button. */
 function bitWhy(q, style, t) {
   if (!t) return '';
   if (q === 'outline') return t.type === 'vbit' ? 'A V-bit draws fine, crisp lines: the deeper it goes, the wider the line.' : t.type === 'ball' ? 'A ball nose draws soft, rounded grooves as wide as the bit.' : 'A flat end mill cuts grooves with straight sides, as wide as the bit.';
+  if (style === 'carved' && q !== 'outline') {
+    if (t.type === 'vbit') return `A V-bit's point cuts the sharp crease down the middle of each stroke and the sloping walls. Because the point does the cutting, the carving can go deeper than the V (${fmtNum(cam.vbitConeDepth(t), 2)} mm here), with the walls kept wide enough for the bit to fit. A wider V-bit (such as 6 mm) reaches deeper with steeper walls.`;
+    return 'This bit cannot cut a sharp crease: the strokes get a rounded or flat bottom instead. For the hand-carved look choose a V-bit.';
+  }
   if (t.type === 'vbit') return `A V-bit has a sharp point, so it carves the finest detail and the crispest edges${style === 'raised' ? ', with sloped sides around the picture' : ''}. It can only go as deep as its V (${fmtNum(cam.vbitConeDepth(t), 2)} mm here).`;
   if (t.type === 'ball') return `A ball nose leaves smooth, rounded 3D shapes. A ${fmtNum(+t.dia, 2)} mm ball cannot carve detail finer than about ${fmtNum(+t.dia / 2, 2)} mm; the smaller the ball, the finer the detail.`;
   return style === 'raised' ? 'A flat end mill leaves a flat background and straight walls around the picture, and clears the background fastest.' : `A flat end mill leaves flat steps, not smooth slopes, and no detail narrower than ${fmtNum(+t.dia, 2)} mm. For smooth 3D shapes use a ball nose or a V-bit.`;
@@ -74,6 +79,8 @@ export class RouterWorkspace {
     if (!(this.O.scanVersion >= 1)) Object.assign(this.O, { lineDir: 'zigzag', scanStart: 'bottom', cutOrder: 'planner', scanVersion: 1 });
     // the 60° V-bit preset is now the 1.7 mm engraving bit: update settings saved with the old 6 mm size
     if (this.O.bit === 'v60' && this.O.tool?.type === 'vbit' && +this.O.tool.dia === 6) this.applyBit('v60');
+    // Emboss is no longer one of the style buttons (Hand carved took its place): carve such settings Normal
+    if (cam.reliefStyle(this.O) === 'emboss') Object.assign(this.O, { reliefStyle: 'normal', darkIsDeep: true });
     this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
     this.job = null;           // { name, gcode, tp, est, stock, tool, warnings, fromFile }
     this.genToken = 0;
@@ -149,7 +156,8 @@ export class RouterWorkspace {
     this.picTools = h('div', { class: 'rt-pic-tools' },
       pb('rotCCW', 'Rotate left', () => this.rotatePicture(-1), 'Turn the picture 90° to the left'),
       pb('rotCW', 'Rotate right', () => this.rotatePicture(1), 'Turn the picture 90° to the right'),
-      pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'));
+      pb('zoomFit', 'Fit to material', () => this.fitToMaterial(), 'Make the design as big as the material allows (5 mm margin) and centre it'),
+      this.textBtn = pb('text', 'Text', () => this.textDialog(), 'Type words in any font installed on this computer and carve them (Hand carved, like carved lettering)'));
     // how the colours are read: photos by brightness, cartoons and logos by their black ink
     this.colorForm = form([
       { key: 'svgAs', label: 'Read the drawing as', type: 'select', options: { picture: 'A picture: every line and shade (3D detail)', shapes: 'Shapes and outlines (each colour a layer)' }, show: () => !!this.src?.svgFile, help: 'A picture: the drawing is carved like a photo or cartoon, with all its colours and shading, for detailed 3D carving. Shapes and outlines: its filled shapes and lines are used, exactly, and each colour is a layer.' },
@@ -411,16 +419,26 @@ export class RouterWorkspace {
     if (quick) this.pickQuickBit(quick);
     else {
       // 3D carving: the finer the bit, the finer the detail (a V-bit is sharpest for cartoons and logos)
-      const bit = op === 'relief' ? (this.src?.lineArt || O.colors === 'ink' ? 'v60' : 'ball-1588') : info.bit;
+      const bit = op === 'relief' ? (this.src?.lineArt || O.colors === 'ink' || cam.reliefStyle(O) === 'carved' ? 'v60' : 'ball-1588') : info.bit;
       if (!O.bitManual && bit && !m.needs) { O.bit = bit; this.applyBit(bit); }
     }
     if (op === 'vcarve' && O.tool?.type !== 'vbit' && !m.needs) { O.bit = 'v60'; this.applyBit('v60'); toast('V-carve uses a V-bit: Beaver switched to the 60° V-bit. Change it under Bit if yours is different.', 'info', 7000); }
     O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
-    if (O.tool?.type === 'vbit' && op !== 'photo') O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
+    if (O.tool?.type === 'vbit' && op !== 'photo' && this.vbitCapped()) O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
     if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
     O.stepover = op === 'relief' ? 15 : op === 'vcarve' && cam.inLines(O) ? 8 : 40;   // V-carve in lines: close lines keep thin lines crisp
     if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
+  }
+  /** Hand carved: what the walls came out as for this design (known once the carving is worked out). */
+  carvedNote() {
+    const c = this.job?.O && cam.reliefStyle(this.job.O) === 'carved' ? this.job.carved : null, t = this.O.tool || {};
+    let s = 'Hand carved: each stroke is cut in with two sloping walls that meet in a sharp crease down the middle; wider strokes go deeper. ';
+    if (!c) return s;
+    s += `The walls are ${Math.round(c.angle)}° apart, so the widest stroke (${fmtNum(c.width, 2)} mm) gets a crease ${fmtNum(c.crease, 2)} mm deep`;
+    if (c.limit === 'bit') s += `; steeper walls would need a narrower V than this ${t.angle}° bit, so it stays shallower than the Depth`;
+    else if (c.limit === 'shank') s += `; this ${fmtNum(+t.dia, 2)} mm V-bit's round shank would rub steeper walls, so it stays shallower than the Depth (a wider V-bit, such as 6 mm, can go deeper)`;
+    return s + '. ';
   }
   /** Which of the three buttons the current carving is, if any. */
   quickKey() { const O = this.O; return O.op === 'relief' ? (O.hires ? 'hires' : 'q3d') : O.op === 'outline' ? 'outline' : null; }
@@ -446,16 +464,22 @@ export class RouterWorkspace {
     this.setOp(Q.op, q);
   }
   setStyle(style) {
-    const O = this.O, q = this.quickKey(), was = O.tool;
+    const O = this.O, q = this.quickKey(), was = O.tool, wasCarved = cam.reliefStyle(O) === 'carved';
     O.reliefStyle = style;
     if (q) this.pickQuickBit(q);
+    // hand carved: the V-bit's point cuts the walls, so the depth is not held to the V; the usual 3 mm to start with
+    if (style === 'carved' && !wasCarved && O.tool?.type === 'vbit' && Math.abs(+O.depth || 0) < 3) {
+      const m = cam.MATERIALS[O.material] || {}; O.depth = m.maxDepth ? Math.min(3, m.maxDepth) : 3;
+    }
     this.fitDepth(was);
     this.changed();
   }
+  /** Hand carved 3D: the V-bit's point cuts the sloping walls, so the depth may go past the V. */
+  vbitCapped() { return !(this.O.op === 'relief' && cam.reliefStyle(this.O) === 'carved'); }
   /** After a bit change: a V-bit can only go as deep as its V; coming off a V-bit, the depth it limited goes back up. */
   fitDepth(was) {
     const O = this.O, t = O.tool, m = cam.MATERIALS[O.material] || {}, cone = tl => Math.floor(cam.vbitConeDepth(tl) * 100) / 100;
-    if (t?.type === 'vbit') O.depth = Math.min(Math.abs(+O.depth || 0), cone(t));
+    if (t?.type === 'vbit') { if (this.vbitCapped()) O.depth = Math.min(Math.abs(+O.depth || 0), cone(t)); }
     else if (was?.type === 'vbit' && Math.abs(Math.abs(+O.depth || 0) - cone(was)) < 0.011) {
       const d = OP_INFO[O.op]?.depth; if (d) O.depth = m.maxDepth ? Math.min(d, m.maxDepth) : d;
     }
@@ -637,7 +661,7 @@ export class RouterWorkspace {
       : O.op === 'photo'
       ? `One pass. Lines ${fmtNum(cam.photoSpacing(O), 2)} mm apart; each groove is ${O.finish === 'painted' ? 'widest where the picture is lightest' : 'widest where the picture is darkest'}, up to ${fmtNum(E.depth, 2)} mm deep.`
       : O.op === 'relief'
-      ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ', shaded: 'Shaded: each colour\'s shading becomes 3D, darker standing up and lighter carved down; the background is carved down. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
+      ? (O.hires ? `High resolution: finishing lines ${fmtNum(cam.DOT, 3)} mm apart (300 dpi). ` : '') + ({ carved: this.carvedNote(), emboss: 'Emboss: the picture stands up, the background is carved down. ', raised: 'Raised: the picture stands up with a flat top, the background is cleared flat. ', shaded: 'Shaded: each colour\'s shading becomes 3D, darker standing up and lighter carved down; the background is carved down. ' }[cam.reliefStyle(O)] || '') + `${n > 1 ? `${n} roughing passes, each ${each} mm deeper than the last (${steps})` : 'No roughing needed'}, then one finishing pass that follows the picture. Nothing goes deeper than the Depth. Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.`
       : (n > 1 ? `${n} passes, each ${each} mm deeper than the last (${steps}). Only the last pass reaches the full ${fmtNum(Math.abs(+O.depth || 0), 2)} mm.` : `One pass, ${fmtNum(Math.abs(+O.depth || 0), 2)} mm deep.`) + ` Safe depth per pass: ${fmtNum(S.passDepth, 2)} mm.` + (E.passDepth > S.passDepth * 1.25 ? ' Use more passes to protect the bit.' : ''));
     if (this.rpmIn) this.rpmIn.value = E.rpm;
     this.updateCutNote(E);
@@ -759,9 +783,21 @@ export class RouterWorkspace {
       }
       else if (f.ext === 'dxf') src = vectorSource(f.name, importDXF(f.text()));
       else throw new Error('This file type is not supported. Use a picture (JPG, PNG, BMP, GIF, WebP) or a drawing (SVG, DXF).');
-      if (src.kind === 'vector' && !src.polys.length) throw new Error('No shapes were found in this drawing.');
-      this.src = src;
+      if (src.kind === 'vector' && !src.polys.length) {
+        if (/text element/.test((src.warnings || []).join(' '))) throw new Error('The words in this drawing are still text, not shapes, so there is nothing to carve. In your drawing program turn the text into outlines before saving (in Illustrator: Type > Create Outlines), or type the words in Beaver with the Text button under Picture.');
+        throw new Error('No shapes were found in this drawing.');
+      }
       this.lastFile = f;
+      this.useSource(src, opts);
+    } catch (e) {
+      console.error(e);
+      alertDialog('Could not open the file', `${f.name}: ${e.message || e}`);
+    }
+  }
+  /** Start carving a picture, drawing or text (src): its colours, the bit for it, its size, then the toolpaths. */
+  useSource(src, opts = {}) {
+    {
+      this.src = src;
       if (src.kind === 'image') {
         this.O.colors = src.lineArt ? 'ink' : 'brightness';
         this.makeLayers();
@@ -796,10 +832,95 @@ export class RouterWorkspace {
       if (src.warnings?.length) toast(src.warnings.join(' '), 'warn', 6000);
       this.job = null; this.firstView = true;
       this.changed();
+    }
+  }
+  /**
+   * Text: type words in a font installed on this computer (or a font file). The letters become shapes, overlapping
+   * letters joined, and are carved Hand carved with the 60° V-bit, like carved lettering; single-line fonts are
+   * engraved along their lines (Outline trace).
+   */
+  textDialog() {
+    const fonts = () => { const f = fontFamilies(); return [...f.ttf.map(n => [n, n]), ...f.hershey.map(n => [n, n + '  (single line: engraves one line per stroke)'])]; };
+    const pickDefault = () => {
+      const { ttf } = fontFamilies();
+      return ttf.find(n => /^(Times New Roman|Georgia|Book Antiqua|Palatino Linotype|Garamond|Cambria)$/i.test(n)) || ttf.find(n => /serif/i.test(n) && !/sans/i.test(n)) || ttf[0] || 'Hershey Serif';
+    };
+    const was = this.src?.textOpts;
+    const T = { text: '', font: '', size: 30, bold: false, italic: false, align: 'center', spacing: 0, lineHeight: 1.3, ...loadJSON('routerText', {}), ...(was || {}) };
+    if (!was) T.text = T.text || '';
+    if (!fontFamilies().ttf.includes(T.font) && !fontFamilies().hershey.includes(T.font)) T.font = pickDefault();
+    const ta = h('textarea', { rows: 3, class: 'text-input', autofocus: true, placeholder: 'Type the words to carve' }, T.text);
+    const schema = [
+      { key: 'font', label: 'Font', type: 'select', options: fonts },
+      { key: 'size', label: 'Height of the capital letters', type: 'len', min: 1 },
+      { key: 'bold', label: 'Bold', type: 'check', show: o => !isSingleLine(o.font) },
+      { key: 'italic', label: 'Italic', type: 'check' },
+      { key: 'align', label: 'Lines of text', type: 'select', options: { left: 'Left', center: 'Centred', right: 'Right' } },
+      { key: 'spacing', label: 'Extra space between letters', type: 'len' },
+      { key: 'lineHeight', label: 'Line spacing (× letter height)', type: 'number', min: 0.5, step: 0.1 },
+      { type: 'note', label: o => isSingleLine(o.font) ? 'A single-line font is engraved along one line per stroke (Outline trace). For carved letters choose an outline font.' : 'The letters are carved Hand carved: each stroke cut in with sloping walls meeting in a sharp crease, like carved lettering. Script fonts with joined letters work too.' },
+    ];
+    let f = form(schema, T, { prefs: this.app.prefs, onChange: () => f.refresh() });
+    const rebuild = () => { const nf = form(schema, T, { prefs: this.app.prefs, onChange: () => nf.refresh() }); f.replaceWith(nf); f = nf; };
+    const loadFont = h('button', { class: 'btn', type: 'button' }, 'Load font file…');
+    loadFont.onclick = async () => {
+      const [file] = await openFiles({ title: 'Load a font', filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff'] }] });
+      if (!file) return;
+      try { T.font = registerFontBuffer(file.bytes().buffer); toast(`Loaded the font ${T.font}`, 'ok'); rebuild(); }
+      catch (e) { toast('Could not read this font: ' + e.message, 'err'); }
+    };
+    const localFonts = canAskLocalFonts && !fontFamilies().ttf.length ? h('button', { class: 'btn', type: 'button' }, "Use this computer's fonts…") : null;
+    if (localFonts) localFonts.onclick = async () => {
+      try {
+        const n = await allowLocalFonts();
+        if (!n) { toast('The browser did not share any fonts. Allow fonts for this site in the address bar, or load a font file.', 'warn', 7000); return; }
+        toast(`${n} fonts are ready`, 'ok'); localFonts.remove(); T.font = pickDefault(); rebuild();
+      } catch (e) { toast('The fonts were not shared: ' + e.message, 'warn', 6000); }
+    };
+    modal({
+      title: was ? 'Edit the text' : 'Carve text', width: 480,
+      body: h('div', {}, ta, f, h('div', { class: 'row gap' }, loadFont, localFonts)),
+      buttons: [{ label: 'Cancel' }, {
+        label: 'OK', primary: true, onClick: () => {
+          T.text = ta.value;
+          if (!T.text.trim()) { toast('Type the words to carve first.', 'warn'); return false; }
+          saveJSON('routerText', { ...T, text: '' });
+          this.loadText({ ...T });
+        },
+      }],
+    });
+  }
+  async loadText(T) {
+    try {
+      const s = makeShape('text', { text: T.text, font: T.font, size: +T.size || 30, bold: !!T.bold, italic: !!T.italic, align: T.align, spacing: +T.spacing || 0, lineHeight: +T.lineHeight || 1.3, weld: !isSingleLine(T.font), layer: 0 });
+      worldPolys(s, null, 0.02);                       // starts loading the font
+      await whenFontsIdle();
+      const name = T.text.trim().split(/\s+/).slice(0, 4).join(' ').slice(0, 40);
+      const src = vectorSource(name, { shapes: [s] });
+      if (!src.polys.length) throw new Error('This font has no letters for this text.');
+      src.textOpts = T; src.natW = src.natW || undefined;
+      this.lastFile = null;
+      const O = this.O, single = isSingleLine(T.font);
+      // carved lettering: 3D cut, Hand carved, with the V-bit; a single-line font is engraved along its lines
+      if (single) { if (O.op !== 'outline') this.setQuick('outline'); }
+      else {
+        const was = O.tool;
+        if (cam.reliefStyle(O) !== 'carved') this.setStyleQuiet('carved');
+        if (O.op !== 'relief') this.setQuick(this.quickKey() === 'hires' ? 'hires' : 'q3d');
+        else { this.pickQuickBit(this.quickKey() || 'q3d'); this.fitDepth(was); }
+      }
+      this.useSource(src, {});
+      toast(single ? 'The text is engraved along its lines with Outline trace.' : 'The text is carved Hand carved: each letter cut in with sloping walls meeting in a sharp crease, like carved lettering. The depth sets how deep the widest stroke goes.', 'info', 9000);
     } catch (e) {
       console.error(e);
-      alertDialog('Could not open the file', `${f.name}: ${e.message || e}`);
+      alertDialog('Could not make the text', e.message || String(e));
     }
+  }
+  /** Choose a 3D style without making the toolpaths yet (they follow when the picture is in place). */
+  setStyleQuiet(style) {
+    const O = this.O, wasCarved = cam.reliefStyle(O) === 'carved';
+    O.reliefStyle = style;
+    if (style === 'carved' && !wasCarved && Math.abs(+O.depth || 0) < 3) { const m = cam.MATERIALS[O.material] || {}; O.depth = m.maxDepth ? Math.min(3, m.maxDepth) : 3; }
   }
   /** Your own cut-out shape, from a picture or a drawing: Beaver traces its outline. */
   async pickCutShape() {
@@ -876,11 +997,12 @@ export class RouterWorkspace {
       if (parts) layerTimes = { art: parts[0].est.seconds, cut: parts[1].est.seconds };
       else if (res.cut?.only) layerTimes = { art: 0, cut: est.seconds };
       else if (res.cut) { const c = estimateToolpath(parseToolpath(cam.cutLayerGcode(res.cut, this.device, { name }).text), this.device).seconds; layerTimes = { art: Math.max(0, est.seconds - c), cut: c }; }
-      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: MO.tool, warnings: res.warnings, O: MO, chains: res.chains, srcName: name, interval: res.interval || res.photo?.spacing || 0, parts, cut: res.cut, layerTimes, nothing: !res.chains.length };
+      this.job = { name: name.replace(/\.\w+$/, '') + '.nc', gcode: g.text, tp, est, stock: cam.stockBox(O), tool: MO.tool, warnings: res.warnings, O: MO, chains: res.chains, srcName: name, interval: res.interval || res.photo?.spacing || 0, parts, cut: res.cut, layerTimes, nothing: !res.chains.length, carved: res.carved || null };
       this.partIdx = 0;
       this.viewer.setJob({ tp, stock: this.job.stock, tool: MO.tool, bed: this.bedSize(), toolChanges }, { keepView: !this.firstView });
       this.firstView = false;
       this.autoPathLines();
+      if (res.carved) this.updateFeedNote();
       this.afterJob();
       this.app.updateTitle();
     } catch (e) {
@@ -1649,8 +1771,8 @@ export function routerGuide() {
     <ol>
       <li><b>Material</b> — pick what you are carving (wood, aluminium, ceramic tile, acrylic, mild steel and more) and type its width, length and depth (thickness). It must fit the 400 × 400 mm work area.</li>
       <li><b>Bit and speeds</b> — choose the bit in the spindle and how many flutes it has. Beaver suggests starting feeds and speeds that keep the chip load in the safe range, so the bit neither rubs and overheats nor snaps. Change them if you like: each value is checked. A 1/8" ball nose gives smooth 3D carvings; a flat end mill is best for pockets and cut-outs; V-bits for fine engraving and steel; a diamond bit for tile.</li>
-      <li><b>Picture</b> — open any JPG, PNG, BMP, GIF, WebP, SVG or DXF (or drag it onto the window, or paste it).</li>
-      <li><b>What to carve</b> — 3D carving turns brightness into depth (dark = deep). Carve out, Engrave lines, Cut out and Cut inside use the picture's dark shapes.</li>
+      <li><b>Picture</b> — open any JPG, PNG, BMP, GIF, WebP, SVG or DXF (or drag it onto the window, or paste it), or click <b>Text</b> to type words in any installed font: they are carved like hand-carved lettering.</li>
+      <li><b>What to carve</b> — 3D carving turns brightness into depth (dark = deep); its <b>Hand carved</b> style cuts letters and shapes in with V walls meeting in a crease down the middle. Carve out, Engrave lines, Cut out and Cut inside use the picture's dark shapes.</li>
       <li><b>Size and depth</b> — set how big and how deep. <b>Passes</b> splits the depth into several shallow passes so the bit never goes too deep at once: leave it on Automatic, or choose the number of passes yourself.</li>
       <li><b>Check the 3D preview</b> — drag to orbit, right-drag to pan, scroll to zoom. Use Top (X/Y), Front (X/Z) and Side (Y/Z) for flat views, and Play to watch the bit move.</li>
       <li><b>Save .nc</b> to keep the G-code, or click <b>Carve</b> to run it.</li>
