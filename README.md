@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.3.8.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.8.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.3.9.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.9.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.3.8.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.8-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.3.8-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.3.9.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.9-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.3.9-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -28,7 +28,7 @@ The left panel walks through the steps from top to bottom:
    * The depth per pass is kept conservative for a light 200 W machine.
    * If you type your own values, each one is checked and you get a ✓, ⚠ or ⛔ with advice.
    * Tile needs a diamond engraving bit, and mild steel a carbide V‑bit. Beaver switches to the right bit, limits tile and steel to shallow engraving, and blocks unsafe combinations.
-3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it. Or click **Text** to type words straight into the project, with no picture needed: choose any font installed on the computer (or **Load font file…**; in the web version, **Use this computer's fonts…** first), the height of the capital letters, bold, italic, centred or left/right lines, letter and line spacing. The letters become shapes, overlapping letters of script fonts are joined, and the text is carved with **3D cut, Hand carved** and the 60° V-bit, like carved lettering. Single-line fonts are engraved along their lines (Outline trace). Click **Text** again to change the words or the font. An SVG whose words are still text (not turned into outlines) is explained instead of opening empty. **Rotate left / Rotate right** turn it 90° to suit the material, and **Fit to material** makes it as big as the material allows (5 mm margin), centred. If turning it would make it noticeably bigger, Beaver says so. **Read as** (under Picture) decides what counts as dark. **Shades of grey** suits photos. **Black lines only** suits cartoons and logos: bright colours such as magenta or yellow count as light, so only the black linework is carved, rather than the whole coloured shape. Beaver picks this by itself when a picture is mostly black ink and flat bright colours. For those pictures, **V-carve** gives the sharpest result; a flat or ball bit wider than the lines cannot get into them.
+3. **Picture**: open any JPG, PNG, BMP, GIF, WebP, SVG or DXF. You can also drag it onto the window or paste it. Or click **Text** to type words straight into the project, with no picture needed: choose any font installed on the computer (or **Load font file…**, several at once; in the web version, **Use this computer's fonts…** first), the height of the capital letters, bold, italic, centred or left/right lines, letter and line spacing. The letters become shapes, overlapping letters of script fonts are joined, and the text is carved with **3D cut, Hand carved** and the 60° V-bit, like carved lettering. Single-line fonts are engraved along their lines (Outline trace). Click **Text** again to change the words or the font. Beaver reads TrueType and OpenType fonts (.ttf, .otf), font collections (.ttc, .otc: every face in them is listed) and older PostScript Type 1 fonts (.pfb, .pfa, listed by the name in their .pfm file). The Windows app finds the fonts in the Windows Fonts folder, your own installed fonts, and fonts Windows has registered from other folders; **Add a font folder…** adds a font library kept anywhere else (Beaver remembers it; the web version uses it for that visit). Under the text box Beaver says which typed letters the chosen font does not have: they are left out (no empty box is carved), and for fonts with capitals only the capitals stand in for small letters. Decorative fonts whose letters are drawn from overlapping pieces (Waltograph, for example) carve whole, the way the font shows them. An SVG whose words are still text (not turned into outlines) is explained instead of opening empty. **Rotate left / Rotate right** turn it 90° to suit the material, and **Fit to material** makes it as big as the material allows (5 mm margin), centred. If turning it would make it noticeably bigger, Beaver says so. **Read as** (under Picture) decides what counts as dark. **Shades of grey** suits photos. **Black lines only** suits cartoons and logos: bright colours such as magenta or yellow count as light, so only the black linework is carved, rather than the whole coloured shape. Beaver picks this by itself when a picture is mostly black ink and flat bright colours. For those pictures, **V-carve** gives the sharpest result; a flat or ball bit wider than the lines cannot get into them.
 
    **Detailed drawings (SVG)**: an SVG made like a picture, such as a shaded illustration built from hundreds of filled pieces in many shades (often exported from Illustrator), or one with gradients or pictures inside, is read **as a picture**. Beaver draws it sharp at 3600 px on its long side (300 dpi or finer up to about 300 mm) and carves every line and shade, as with a PNG. A drawing sized in screen pixels (as most are) opens filling 80 % of the material; one sized in mm, cm or inches opens at that size. Changing **Read the drawing as** keeps the size you set. A plain drawing (a few shapes and lines) is still read by its shapes, exactly, with each colour as a layer. **Read the drawing as** (under Picture) switches between *A picture: every line and shade* and *Shapes and outlines*.
    * **Detail**: every carving type works from the picture at 300 dpi (0.085 mm) or finer. Under the picture, Beaver shows how many dpi the picture itself has at the chosen size. If it has fewer, its edges are smoothed out, and Beaver says how many pixels a picture needs for full detail at that size. **Sharpen** (under Adjust) gives fine edges more contrast, so small details stand out. Beyond the picture, the bit sets the limit: nothing narrower than the bit can be carved, so a 3.175 mm bit loses lines a 1.7 mm V‑bit keeps.
@@ -135,11 +135,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.3.8.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.3.9.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.3.8-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.3.9-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -157,7 +157,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.3.8-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.3.9-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).
@@ -264,7 +264,7 @@ No hardware handy? Click **Simulator** to connect to a built‑in GRBL emulator.
 **Design**
 * Tools: Select, Node edit, Line/polyline, Rectangle, Ellipse, Polygon/star and Text, with rulers, grid and snapping.
 * Numeric position and size with a 9‑point anchor, rotation and an aspect lock.
-* Text with 9 built‑in single‑line Hershey fonts (ideal for fast engraving) plus all installed Windows TrueType/OpenType fonts. Options: alignment, letter and line spacing, bold/italic, and weld.
+* Text with 9 built‑in single‑line Hershey fonts (ideal for fast engraving) plus all installed Windows TrueType/OpenType fonts, font collections (.ttc) and PostScript Type 1 fonts (.pfb). Options: alignment, letter and line spacing, bold/italic, and weld.
 * Import SVG (paths, shapes, groups, `<use>`, transforms, embedded images, colour‑to‑layer mapping), DXF (lines, polylines with bulges, arcs, circles, ellipses, splines, blocks, units), images (PNG, JPG, BMP, GIF, WebP), and drag‑and‑drop or clipboard paste.
 * Arrange: group/ungroup, align, distribute, mirror, rotate, z‑order and centre on bed.
 * Shape tools: convert to path, close paths, break apart, weld/union, difference, intersection, offset (in, out, both), grid array and circular array.

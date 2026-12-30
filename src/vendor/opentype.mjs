@@ -3504,36 +3504,31 @@ function parseCmapTable(data, start) {
   cmap.version = parse_default.getUShort(data, start);
   check_default.argument(cmap.version === 0, "cmap table version should be 0.");
   cmap.numTables = parse_default.getUShort(data, start + 2);
+  // Beaver: take the best character table whose format can be read (Unicode first, then symbol, then Mac),
+  // instead of failing on a font whose first choice is an unusual format.
   let format14Parser = null;
-  let format14offset = -1;
-  let offset = -1;
-  let platformId = null;
-  let encodingId = null;
-  const platform0Encodings = [0, 1, 2, 3, 4, 6];
-  const platform3Encodings = [0, 1, 10];
-  for (let i = cmap.numTables - 1; i >= 0; i -= 1) {
-    platformId = parse_default.getUShort(data, start + 4 + i * 8);
-    encodingId = parse_default.getUShort(data, start + 4 + i * 8 + 2);
-    if (platformId === 3 && platform3Encodings.includes(encodingId) || platformId === 0 && platform0Encodings.includes(encodingId) || platformId === 1 && encodingId === 0) {
-      if (offset > 0) continue;
-      offset = parse_default.getULong(data, start + 4 + i * 8 + 4);
-      if (format14Parser) {
-        break;
-      }
-    } else if (platformId === 0 && encodingId === 5) {
-      format14offset = parse_default.getULong(data, start + 4 + i * 8 + 4);
-      format14Parser = new parse_default.Parser(data, start + format14offset);
-      if (format14Parser.parseUShort() !== 14) {
-        format14offset = -1;
-        format14Parser = null;
-      } else if (offset > 0) {
-        break;
-      }
+  const found = [];
+  const rank = (pl, en) => pl === 3 && en === 10 ? 0 : pl === 0 && (en === 4 || en === 6) ? 1 : pl === 3 && en === 1 ? 2 : pl === 0 && en <= 3 ? 3 : pl === 3 && en === 0 ? 4 : pl === 1 && en === 0 ? 5 : -1;
+  for (let i = 0; i < cmap.numTables; i += 1) {
+    const pl = parse_default.getUShort(data, start + 4 + i * 8);
+    const en = parse_default.getUShort(data, start + 4 + i * 8 + 2);
+    const off = parse_default.getULong(data, start + 4 + i * 8 + 4);
+    if (start + off + 2 > data.byteLength) continue;
+    const fmt = parse_default.getUShort(data, start + off);
+    if (pl === 0 && en === 5) {
+      if (fmt === 14) format14Parser = new parse_default.Parser(data, start + off + 2);
+      continue;
     }
+    const r = rank(pl, en);
+    if (r >= 0 && [0, 4, 6, 12, 13].includes(fmt) && !(fmt === 0 && pl !== 1)) found.push({ r, pl, en, off, fmt });
   }
-  if (offset === -1) {
-    throw new Error("No valid cmap sub-tables found.");
+  found.sort((a, b) => a.r - b.r);
+  if (!found.length) {
+    throw new Error("No readable character table (cmap) in this font.");
   }
+  const best = found[0];
+  const offset = best.off, platformId = best.pl, encodingId = best.en;
+  cmap.platformId = platformId; cmap.encodingId = encodingId;
   const p = new parse_default.Parser(data, start + offset);
   cmap.format = p.parseUShort();
   if (cmap.format === 0) {
@@ -3542,10 +3537,18 @@ function parseCmapTable(data, start) {
     parseCmapTableFormat12or13(cmap, p, cmap.format);
   } else if (cmap.format === 4) {
     parseCmapTableFormat4(cmap, p, data, start, offset);
-  } else {
-    throw new Error(
-      "Only format 0 (platformId 1, encodingId 0), 4, 12 and 14 cmap tables are supported (found format " + cmap.format + ", platformId " + platformId + ", encodingId " + encodingId + ")."
-    );
+  } else if (cmap.format === 6) {
+    // trimmed table: firstCode, entryCount, glyph ids (old Mac fonts)
+    cmap.length = p.parseUShort();
+    cmap.language = p.parseUShort();
+    const firstCode = p.parseUShort(), count = p.parseUShort();
+    const mac = platformId === 1 ? eightBitMacEncodings[getEncoding(platformId, encodingId, cmap.language - 1) || "macintosh"] : null;
+    cmap.glyphIndexMap = {};
+    for (let i = 0; i < count; i += 1) {
+      const code = firstCode + i, gid = p.parseUShort();
+      const u = mac && code >= 128 && code - 128 < mac.length ? mac.charCodeAt(code - 128) : code;
+      if (gid) cmap.glyphIndexMap[u] = gid;
+    }
   }
   if (format14Parser) {
     parseCmapTableFormat14(cmap, format14Parser);

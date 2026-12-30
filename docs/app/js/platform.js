@@ -1,5 +1,5 @@
 // Platform glue: Electron (window.bf from preload) or plain browser (Chrome / Edge).
-import { registerFace, registerFacesDone } from './core/text.js';
+import { registerFace, registerFacesDone, fontFamilies, fontFileFaces } from './core/text.js';
 
 export const bf = typeof window !== 'undefined' ? window.bf : null;
 export const isElectron = !!(bf && bf.isElectron);
@@ -75,7 +75,7 @@ export async function loadSystemFonts() {
   try {
     if (isElectron) {
       const list = await bf.listFonts();
-      for (const f of list) { registerFace(f.family, f.style, async () => b64ToBytes(await bf.readFont(f.path)).buffer); count++; }
+      for (const f of list) { registerFace(f.family, f.style, async () => b64ToBytes(await bf.readFont(f.path)).buffer, f.index >= 0 ? { index: f.index } : null); count++; }
     } else {
       // dev server endpoint (tools/serve.mjs); a hosted copy only lists fonts the user already allowed
       const dev = !document.querySelector('meta[name="beaver-version"]'); // the built web version carries its version
@@ -87,7 +87,7 @@ export async function loadSystemFonts() {
         for (const f of list) { registerFace(f.family, f.style, async () => (await fetch('/__font?path=' + encodeURIComponent(f.path))).arrayBuffer()); count++; }
       } else if (granted) {
         const fonts = await window.queryLocalFonts().catch(() => []);
-        for (const f of fonts) { registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer()); count++; }
+        for (const f of fonts) { registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer(), { postScriptName: f.postscriptName, family: f.family, style: f.style }); count++; }
       }
     }
   } catch (e) { console.warn('Font enumeration failed', e); }
@@ -99,10 +99,45 @@ export async function loadSystemFonts() {
 export const canAskLocalFonts = !isElectron && typeof window !== 'undefined' && !!window.queryLocalFonts;
 export async function allowLocalFonts() {
   const fonts = await window.queryLocalFonts();
-  for (const f of fonts) registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer());
+  for (const f of fonts) registerFace(f.family, f.style, async () => (await f.blob()).arrayBuffer(), { postScriptName: f.postscriptName, family: f.family, style: f.style });
   registerFacesDone();
   return new Set(fonts.map(f => f.family)).size;
 }
+
+/**
+ * Add a folder of fonts (a font library kept outside the installed fonts). In the Windows app the folder is
+ * remembered; in the browser (Chrome / Edge) its fonts are ready for this visit.
+ * Returns { folder, files, families } or null when cancelled.
+ */
+export const canAddFontFolder = isElectron || (typeof window !== 'undefined' && !!window.showDirectoryPicker);
+export async function addFontFolder() {
+  if (isElectron) {
+    const r = await bf.addFontFolder();
+    if (!r) return null;
+    const before = new Set(fontFamilies().ttf);
+    if (r.count) await loadSystemFonts();
+    return { folder: r.folder, files: r.count, families: fontFamilies().ttf.filter(n => !before.has(n)) };
+  }
+  const dir = await window.showDirectoryPicker({ id: 'beaver-fonts' });
+  const before = new Set(fontFamilies().ttf);
+  let files = 0;
+  const walk = async (d, depth) => {
+    for await (const ent of d.values()) {
+      if (ent.kind === 'directory') { if (depth < 6) await walk(ent, depth + 1); continue; }
+      if (!/\.(ttf|otf|ttc|otc|pfb|pfa|woff)$/i.test(ent.name)) continue;
+      try {
+        const buf = await (await ent.getFile()).arrayBuffer();
+        for (const f of fontFileFaces(buf)) registerFace(f.family, f.style, async () => buf, f.hint);
+        files++;
+      } catch { /* not a font Beaver can read */ }
+    }
+  };
+  await walk(dir, 0);
+  registerFacesDone();
+  return { folder: dir.name, files, families: fontFamilies().ttf.filter(n => !before.has(n)) };
+}
+export async function fontFolders() { return isElectron && bf.fontFolders ? bf.fontFolders() : []; }
+export async function removeFontFolder(f) { return isElectron && bf.removeFontFolder ? bf.removeFontFolder(f) : []; }
 
 // ---------- serial port selection (Electron routes the chooser through the app)
 let portChooser = null;

@@ -312,7 +312,7 @@ export class Dialogs {
     const rebuild = () => { const nf = form(schema, T, { prefs: app.prefs, onChange: () => nf.refresh() }); formEl.replaceWith(nf); formEl = nf; };
     const loadFont = h('button', { class: 'btn', type: 'button' }, 'Load font file…');
     loadFont.onclick = async () => {
-      const [file] = await openFiles({ title: 'Load font', filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff'] }] });
+      const [file] = await openFiles({ title: 'Load font', filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc', 'otc', 'pfb', 'pfa', 'woff'] }] });
       if (!file) return;
       try { T.font = registerFontBuffer(file.bytes().buffer); toast(`Loaded font ${T.font}`, 'ok'); }
       catch (e) { toast('Could not read font: ' + e.message, 'err'); return; }

@@ -41,10 +41,25 @@ export function worldPolys(s, parentM = null, tol = 0.05) {
   const key = s.rev + '|' + m.join(',') + '|' + tol + (s.type === 'text' ? '|' + fontsVersion() : '');
   const c = cache.get(s);
   if (c && c.key === key) return c.polys;
-  let polys = G.flattenPath(localPath(s), m, tol);
-  if (s.type === 'text' && s.weld && polys.length) { try { polys = weld(polys); } catch { /* clipper missing */ } }
+  const path = localPath(s);
+  let polys = s.type === 'text' ? fontFill(path, s.weld, sp => G.flattenPath(sp, m, tol)) : G.flattenPath(path, m, tol);
   cache.set(s, { key, polys });
   return polys;
+}
+
+/**
+ * Letters are filled the way fonts are drawn (non-zero rule), one letter at a time, so outlines that overlap or
+ * run the other way inside a letter fill as the font shows them. welded: all letters filled together (overlapping
+ * letters join). Single-line letters (no letter tags) stay lines.
+ */
+function fontFill(path, welded, flatten) {
+  if (!path.some(sp => sp.g !== undefined)) return flatten(path);
+  try {
+    if (welded) return weld(flatten(path));
+    const groups = new Map();
+    for (const sp of path) { const k = sp.g ?? -1; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(sp); }
+    return [...groups.values()].flatMap(sps => weld(flatten(sps)));
+  } catch { return flatten(path); /* clipper missing */ }
 }
 
 export function imageCorners(s, m) {
@@ -121,9 +136,7 @@ export function toPathShape(s) {
   if (s.type === 'group') return { ...s, children: s.children.map(toPathShape) };
   if (s.type === 'image' || s.type === 'path') return s;
   let path = localPath(s);
-  if (s.type === 'text' && s.weld) {
-    path = G.pathFromPolys(weld(G.flattenPath(path, null, 0.01)));
-  }
+  if (s.type === 'text' && path.some(sp => sp.g !== undefined)) path = G.pathFromPolys(fontFill(path, s.weld, sp => G.flattenPath(sp, null, 0.01)));
   return { id: s.id, type: 'path', layer: s.layer, m: s.m.slice(), rev: (s.rev || 0) + 1, path: structuredClone(path) };
 }
 

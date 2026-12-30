@@ -8,11 +8,11 @@ import { formatDuration } from '../core/estimate.js';
 import { importSVG, svgLooksLikePicture } from '../core/svg.js';
 import { importDXF } from '../core/dxf.js';
 import { worldPolys, makeShape } from '../core/shapes.js';
-import { fontFamilies, isSingleLine, registerFontBuffer, whenFontsIdle, onFontsChanged } from '../core/text.js';
+import { fontFamilies, isSingleLine, registerFontBuffer, whenFontsIdle, onFontsChanged, textPath } from '../core/text.js';
 import { mul as geomMul } from '../core/geom.js';
 import { toGray, toInk, toShade, looksLikeLineArt, loadImageElement, colorLayers, defaultLayerDepths, colorName } from '../core/image.js';
 import { loadJSON, saveJSON, mergeDefaults, defaultRouterDevice, PALETTE, hexToRgb } from '../core/settings.js';
-import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial, canAskLocalFonts, allowLocalFonts } from '../platform.js';
+import { openFiles, saveFile, fileFromBlob, mimeOf, powerBlock, requestSerialPort, setAutoPort, isElectron, hasSerial, canAskLocalFonts, allowLocalFonts, canAddFontFolder, addFontFolder } from '../platform.js';
 import { SimulatorTransport } from '../machine/simulator.js';
 import { SerialTransport } from '../machine/transport.js';
 import { createViewer } from './viewer3d.js';
@@ -850,6 +850,25 @@ export class RouterWorkspace {
     if (!was) T.text = T.text || '';
     if (!fontFamilies().ttf.includes(T.font) && !fontFamilies().hershey.includes(T.font)) T.font = pickDefault();
     const ta = h('textarea', { rows: 3, class: 'text-input', autofocus: true, placeholder: 'Type the words to carve' }, T.text);
+    // which typed letters the font does not have (decorative fonts often lack some)
+    const miss = h('div', { class: 'note text-miss', style: 'margin:4px 0 6px;min-height:1.2em' });
+    const checkLetters = () => {
+      if (!miss.isConnected && miss.dataset.shown) return;
+      miss.dataset.shown = '1';
+      const P = { text: ta.value, font: T.font, size: 10, bold: !!T.bold, italic: !!T.italic };
+      if (isSingleLine(T.font) || !ta.value.trim()) { miss.textContent = ''; return; }
+      const r = textPath(P);
+      if (r.failed) { miss.innerHTML = ''; miss.append(h('b', {}, 'Beaver cannot read this font: '), r.failed + ' Choose another font.'); return; }
+      if (!r.ready) { miss.textContent = 'Reading the font…'; return; }
+      const parts = [];
+      const show = a => a.map(c => (c === ' ' ? 'space' : '“' + c + '”')).join(' ');
+      if (r.missing?.length) parts.push(`${T.font} has no ${show(r.missing)}: ${r.missing.length > 1 ? 'they are' : 'it is'} left out.`);
+      if (r.swapped?.length) parts.push(`${T.font} has no ${r.swapped.some(c => c === c.toLowerCase()) ? 'small' : 'capital'} letters for ${show(r.swapped)}: the ${r.swapped.some(c => c === c.toLowerCase()) ? 'capitals' : 'small letters'} are used.`);
+      miss.textContent = parts.join(' ');
+      miss.style.color = r.missing?.length ? '#b45309' : '';
+    };
+    ta.addEventListener('input', checkLetters);
+    const offFonts = onFontsChanged(() => checkLetters());
     const schema = [
       { key: 'font', label: 'Font', type: 'select', options: fonts },
       { key: 'size', label: 'Height of the capital letters', type: 'len', min: 1 },
@@ -860,14 +879,31 @@ export class RouterWorkspace {
       { key: 'lineHeight', label: 'Line spacing (× letter height)', type: 'number', min: 0.5, step: 0.1 },
       { type: 'note', label: o => isSingleLine(o.font) ? 'A single-line font is engraved along one line per stroke (Outline trace). For carved letters choose an outline font.' : 'The letters are carved Hand carved: each stroke cut in with sloping walls meeting in a sharp crease, like carved lettering. Script fonts with joined letters work too.' },
     ];
-    let f = form(schema, T, { prefs: this.app.prefs, onChange: () => f.refresh() });
-    const rebuild = () => { const nf = form(schema, T, { prefs: this.app.prefs, onChange: () => nf.refresh() }); f.replaceWith(nf); f = nf; };
-    const loadFont = h('button', { class: 'btn', type: 'button' }, 'Load font file…');
+    let f = form(schema, T, { prefs: this.app.prefs, onChange: () => { f.refresh(); checkLetters(); } });
+    const rebuild = () => { const nf = form(schema, T, { prefs: this.app.prefs, onChange: () => { nf.refresh(); checkLetters(); } }); f.replaceWith(nf); f = nf; checkLetters(); };
+    const loadFont = h('button', { class: 'btn', type: 'button', title: 'TrueType, OpenType, font collections (.ttc) and PostScript Type 1 (.pfb) fonts' }, 'Load font file…');
     loadFont.onclick = async () => {
-      const [file] = await openFiles({ title: 'Load a font', filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'woff'] }] });
-      if (!file) return;
-      try { T.font = registerFontBuffer(file.bytes().buffer); toast(`Loaded the font ${T.font}`, 'ok'); rebuild(); }
-      catch (e) { toast('Could not read this font: ' + e.message, 'err'); }
+      const files = await openFiles({ title: 'Load fonts', multiple: true, filters: [{ name: 'Fonts', extensions: ['ttf', 'otf', 'ttc', 'otc', 'pfb', 'pfa', 'woff'] }] });
+      if (!files.length) return;
+      const bad = [];
+      let first = '';
+      for (const file of files) {
+        try { const fam = registerFontBuffer(file.bytes().slice().buffer); first = first || fam; }
+        catch (e) { bad.push(`${file.name}: ${e.message}`); }
+      }
+      if (first) { T.font = first; toast(files.length > 1 ? `Loaded ${files.length - bad.length} fonts` : `Loaded the font ${first}`, 'ok'); rebuild(); }
+      if (bad.length) alertDialog('Some fonts could not be read', bad.join('\n'));
+    };
+    const addFolder = canAddFontFolder ? h('button', { class: 'btn', type: 'button', title: isElectron ? 'Use the fonts in a folder of your own (a font library). Beaver remembers the folder.' : 'Use the fonts in a folder of your own (a font library) for this visit' }, 'Add a font folder…') : null;
+    if (addFolder) addFolder.onclick = async () => {
+      try {
+        const r = await addFontFolder();
+        if (!r) return;
+        if (!r.files) { toast(`No font files Beaver can read in ${r.folder}`, 'warn', 6000); return; }
+        toast(`${r.files} font files in ${r.folder}${r.families.length ? `: ${r.families.length} new fonts added to the list` : ''}`, 'ok', 6000);
+        if (r.families.length) T.font = r.families[0];
+        rebuild();
+      } catch (e) { if (e?.name !== 'AbortError') toast('Could not read the folder: ' + e.message, 'warn', 6000); }
     };
     const localFonts = canAskLocalFonts && !fontFamilies().ttf.length ? h('button', { class: 'btn', type: 'button' }, "Use this computer's fonts…") : null;
     if (localFonts) localFonts.onclick = async () => {
@@ -879,7 +915,8 @@ export class RouterWorkspace {
     };
     modal({
       title: was ? 'Edit the text' : 'Carve text', width: 480,
-      body: h('div', {}, ta, f, h('div', { class: 'row gap' }, loadFont, localFonts)),
+      body: h('div', {}, ta, miss, f, h('div', { class: 'row gap wrap' }, loadFont, addFolder, localFonts)),
+      onClose: () => offFonts(),
       buttons: [{ label: 'Cancel' }, {
         label: 'OK', primary: true, onClick: () => {
           T.text = ta.value;
@@ -889,12 +926,15 @@ export class RouterWorkspace {
         },
       }],
     });
+    checkLetters();
   }
   async loadText(T) {
     try {
       const s = makeShape('text', { text: T.text, font: T.font, size: +T.size || 30, bold: !!T.bold, italic: !!T.italic, align: T.align, spacing: +T.spacing || 0, lineHeight: +T.lineHeight || 1.3, weld: !isSingleLine(T.font), layer: 0 });
       worldPolys(s, null, 0.02);                       // starts loading the font
       await whenFontsIdle();
+      const check = isSingleLine(T.font) ? {} : textPath({ text: T.text, font: T.font, size: 10, bold: !!T.bold, italic: !!T.italic });
+      if (check.failed) throw new Error(`Beaver cannot read the font ${T.font}: ${check.failed} Choose another font.`);
       const name = T.text.trim().split(/\s+/).slice(0, 4).join(' ').slice(0, 40);
       const src = vectorSource(name, { shapes: [s] });
       if (!src.polys.length) throw new Error('This font has no letters for this text.');
@@ -910,6 +950,7 @@ export class RouterWorkspace {
         else { this.pickQuickBit(this.quickKey() || 'q3d'); this.fitDepth(was); }
       }
       this.useSource(src, {});
+      if (check.missing?.length) toast(`${T.font} has no ${check.missing.map(c => '“' + c + '”').join(' ')}: left out of the text.`, 'warn', 9000);
       toast(single ? 'The text is engraved along its lines with Outline trace.' : 'The text is carved Hand carved: each letter cut in with sloping walls meeting in a sharp crease, like carved lettering. The depth sets how deep the widest stroke goes.', 'info', 9000);
     } catch (e) {
       console.error(e);
