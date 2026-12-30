@@ -102,7 +102,8 @@ test('status parsing (1.1 and 0.9), pause/resume and stop', async () => {
   assert.equal(sim.spindleStop, true, 'laser switched off during hold');
   const ackedAtPause = ctl.jobInfo().acked;
   ctl.resumeJob();
-  await new Promise(r => setTimeout(r, 300));
+  // the job carries on after resume (allow for the spindle starting again on a busy computer)
+  for (let t = 0; t < 30 && ctl.jobInfo().acked <= ackedAtPause; t++) await new Promise(r => setTimeout(r, 100));
   assert.ok(ctl.jobInfo().acked > ackedAtPause);
   const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail)));
   ctl.stopJob();

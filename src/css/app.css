@@ -281,6 +281,7 @@ body.mode-router .sb-pos { display: none; }
 .rt-vbar label { font-size: 12px; color: var(--fg2); }
 .rt-view { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .rt-view canvas { display: block; }
+.rt-simnote { position: absolute; left: 10px; bottom: 10px; background: #000b; color: #dfe6ee; border: 1px solid var(--line2); border-radius: 12px; padding: 4px 12px; font-size: 12px; pointer-events: none; z-index: 2; }
 .rt-busy { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #000b; border: 1px solid var(--line2); border-radius: 16px; padding: 5px 14px; display: none; align-items: center; gap: 8px; z-index: 3; }
 .rt-busy.on { display: flex; }
 .rt-spin { width: 14px; height: 14px; border: 2px solid var(--fg3); border-top-color: var(--accent); border-radius: 50%; animation: rtspin .8s linear infinite; }

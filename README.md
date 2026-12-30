@@ -7,13 +7,13 @@ A desktop app for Windows and Mac for the **AtomStack C4 Pro**, in two workspace
 
 ## Download
 
-**[Download the Windows installer (Beaver-Setup-0.3.5.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.5.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
+**[Download the Windows installer (Beaver-Setup-0.3.6.exe)](https://github.com/RGriese/beaver1/raw/main/downloads/Beaver-Setup-0.3.6.exe)**, or open the [downloads folder](https://github.com/RGriese/beaver1/tree/main/downloads) or the [Releases page](https://github.com/RGriese/beaver1/releases/latest) and pick the file for your computer:
 
 | Computer | File |
 |---|---|
-| Windows 10 / 11 | **Beaver-Setup-0.3.5.exe**: the installer, double‑click it |
-| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.5-mac.dmg**: open it and drag Beaver onto Applications |
-| Windows, without installing | **Beaver-0.3.5-portable.exe**: runs from anywhere, e.g. a USB stick |
+| Windows 10 / 11 | **Beaver-Setup-0.3.6.exe**: the installer, double‑click it |
+| Mac (macOS 12 or newer, Intel or Apple Silicon) | **Beaver-0.3.6-mac.dmg**: open it and drag Beaver onto Applications |
+| Windows, without installing | **Beaver-0.3.6-portable.exe**: runs from anywhere, e.g. a USB stick |
 
 Prefer not to install anything? **[Open Beaver in your browser](https://rgriese.github.io/beaver1/app/)** (Chrome or Edge; see [Web version](#web-version-open-in-a-browser-share-by-email)). That link can be shared by email. There is also a download page at <https://rgriese.github.io/beaver1/>. The first time you open Beaver, Windows or macOS shows a warning because the app isn't signed with a paid certificate: see [Download and install](#download-and-install) for the one‑time steps.
 
@@ -71,7 +71,7 @@ The left panel walks through the steps from top to bottom:
 The **centre** shows a 3D preview:
 
 * It simulates the carved material in fine detail (up to 2.5 million points: 300 dpi on a piece up to about 150 × 140 mm), with the toolpath coloured by depth and rapids in red. Zoom in to check small details.
-* **Carvings made of thousands of close lines** (High resolution carve, 3D cut and other detailed pictures): drawn over the wood, the lines would hide the carving, so for those Beaver unticks **Toolpath** above the preview. You then see the wood being carved as it plays, with a short trail behind the bit showing where it just cut. Tick **Toolpath** to see every line again; your choice stays until you open a carving of the other kind.
+* **Carvings made of thousands of close lines** (High resolution carve, 3D cut and other detailed pictures): drawn over the wood, the lines would hide the carving, so for those Beaver unticks **Toolpath** above the preview. The lines show while the 3D preview is being built (usually a second or two; *Building the 3D preview… %* shows in the corner if it takes longer), then make way for the carved wood. As it plays, a short trail behind the bit shows where it just cut. Tick **Toolpath** to see every line again; your choice stays until you open a carving of the other kind. Unticking **Material** brings the toolpath back, so the preview is never empty. On a computer without graphics acceleration the preview uses a lighter material grid, so it stays quick.
 * Buttons switch between **3D, Top (X/Y), Front (X/Z) and Side (Y/Z)** views, with Z exaggeration for shallow carvings.
 * Play/scrub animates the bit. A live view follows the real machine during a job.
 * **Save .nc** writes the G‑code, and **Open .nc** shows or runs any G‑code file.
@@ -135,11 +135,11 @@ If your controller is configured with `$32=1` (laser mode), pick **GRBL M4 (dyna
 
 ### Windows 10 and 11
 
-* **`Beaver-Setup-0.3.5.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
+* **`Beaver-Setup-0.3.6.exe`** is the installer, and the recommended download. Double‑click it and follow the steps:
   * No administrator rights are needed.
   * It installs to `%LOCALAPPDATA%\Programs\Beaver`; you can choose another folder.
   * It adds a Start‑menu entry, an optional desktop shortcut, and an entry in Settings → Apps.
-* **`Beaver-0.3.5-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
+* **`Beaver-0.3.6-portable.exe`** is a single file that runs without installing, for example from a USB stick. Each start takes a few seconds longer while it unpacks.
 
 The downloads aren't code‑signed, so Windows SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
 
@@ -157,7 +157,7 @@ The portable version has no uninstaller: delete the `.exe`, and `%APPDATA%\Beave
 
 ### Mac (macOS 12 Monterey or newer, Intel or Apple Silicon)
 
-**`Beaver-0.3.5-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
+**`Beaver-0.3.6-mac.dmg`** works on any Mac that runs macOS 12 Monterey or newer. It is one app for both Intel and Apple Silicon (M1 and later) processors.
 
 1. Double‑click the `.dmg`. A window opens with Beaver and your Applications folder.
 2. Drag **Beaver** onto **Applications**, then eject the "Beaver" disk (the ⏏ in the Finder sidebar).

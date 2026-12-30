@@ -36,6 +36,10 @@ export class Viewer3D {
     this.zScale = 1;
     this.view = 'iso';
     this.index = 0;
+    // without graphics acceleration (drawing done by the processor) the carved material is kept lighter, so it stays quick
+    try { const gl = this.renderer.getContext(), d = gl.getExtension('WEBGL_debug_renderer_info'); this.gpuName = d ? String(gl.getParameter(d.UNMASKED_RENDERER_WEBGL) || '') : ''; } catch { this.gpuName = ''; }
+    this.softwareGL = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(this.gpuName);
+    this.simNote = document.createElement('div'); this.simNote.className = 'rt-simnote'; this.simNote.style.display = 'none'; container.append(this.simNote);
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(container);
     this.resize();
   }
@@ -69,7 +73,8 @@ export class Viewer3D {
     this.stock = job.stock || autoStock(tp, job.tool);
     this.carveDepth = Math.max(0.3, Math.min(this.stock.top - this.stock.bottom, this.stock.top - Math.min(0, tp.cutBounds.minZ)));
     // up to 2.5 million cells: 300 dpi (0.085 mm) on a piece up to about 150 x 140 mm
-    this.sim = new StockSim(this.stock, job.tool, { maxCells: 2.5e6 });
+    this.sim = new StockSim(this.stock, job.tool, { maxCells: this.softwareGL ? 7e5 : 2.5e6 });
+    this.frameCost = 0; this.awaySum = 0; this.pumpEnd = 0; this.simStart = 0;
     if (job.toolChanges?.length) this.sim.setToolChanges(job.toolChanges);   // a second bit for a later layer
     this.buildStock();
     this.buildTool(job.tool);
@@ -79,7 +84,8 @@ export class Viewer3D {
   }
   clear() {
     for (const o of [...this.root.children]) { this.root.remove(o); o.traverse?.(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => m.dispose()); }); }
-    this.lines = this.linesDone = this.rapids = this.trail = this.stockMesh = this.stockBox = null; this.dense = false;
+    this.lines = this.linesDone = this.rapids = this.trail = this.pendingLines = this.stockMesh = this.stockBox = null; this.dense = false;
+    if (this.simNote) this.simNote.style.display = 'none';
     this.tool.clear(); this.tool.visible = false;
     clearTimeout(this.simT); clearTimeout(this.meshT);
     this.job = null; this.sim = null;
@@ -122,11 +128,14 @@ export class Viewer3D {
     const cb = tp.cutBounds, area = Math.max(1, (cb.maxX - cb.minX) * (cb.maxY - cb.minY));
     this.dense = feedIdx.length > 4000 && area / Math.max(1e-6, cum[feedIdx.length]) < 0.8;
     this.trailLen = Math.max(20, 2 * (cb.maxX - cb.minX));
-    const tg = new THREE.BufferGeometry();
-    tg.setAttribute('position', geo.getAttribute('position')); tg.setAttribute('color', geo.getAttribute('color'));
-    this.trail = new THREE.LineSegments(tg, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
+    // views of the same lines (shared buffers, own draw range): the trail behind the bit, and the part of the job
+    // the material preview has not carved yet, so the view shows the whole design at once and never sits empty
+    const share = () => { const g = new THREE.BufferGeometry(); g.setAttribute('position', geo.getAttribute('position')); g.setAttribute('color', geo.getAttribute('color')); return g; };
+    this.trail = new THREE.LineSegments(share(), new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
     this.trail.renderOrder = 3; this.trail.visible = false;
-    this.root.add(this.lines, this.linesDone, this.rapids, this.trail);
+    this.pendingLines = new THREE.LineSegments(share(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
+    this.pendingLines.renderOrder = 2; this.pendingLines.visible = false;
+    this.root.add(this.lines, this.linesDone, this.rapids, this.trail, this.pendingLines);
   }
 
   buildStock() {
@@ -152,7 +161,8 @@ export class Viewer3D {
     g.setIndex(new THREE.BufferAttribute(idx, 1));
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.computeBoundingSphere();
+    // carving only goes down inside the block, so the block's sphere holds it (not recomputed on every update)
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.top + b.bottom) / 2), Math.hypot(W, H, b.top - b.bottom) / 2);
     S.full = false;
     // flat shading: the GPU works out the facet normals, so carving updates never recompute normals
     this.stockMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide, flatShading: true }));
@@ -201,7 +211,6 @@ export class Viewer3D {
     }
     const r0 = S.rows - 1 - j1, n = (j1 - j0 + 1) * S.cols;
     for (const a of [pos, col]) { a.clearUpdateRanges(); a.addUpdateRange(r0 * S.cols * 3, n * 3); a.needsUpdate = true; }
-    m.geometry.computeBoundingSphere();
     S.full = false; S.clearDirty();
     this.render();
   }
@@ -260,17 +269,44 @@ export class Viewer3D {
   pumpSim() {
     clearTimeout(this.simT);
     const S = this.sim, tp = this.job?.tp; if (!S || !tp) return;
-    const target = Math.min(this.simTarget, tp.n);
+    const target = Math.min(this.simTarget, tp.n), t0 = performance.now();
+    // time the window spent elsewhere since the last slice, mostly drawing the material: where drawing is slow
+    // (no graphics acceleration) the material is redrawn less often, so most of the time goes into carving it
+    if (this.pumpEnd) this.awaySum += Math.min(2000, t0 - this.pumpEnd);
     S.run(tp, target, this.liveTool ? 8 : 40);   // during a real job keep the main thread free for streaming
-    const now = performance.now(), gap = this.liveTool ? 1000 : 120;
+    const now = performance.now(), gap = this.liveTool ? 1000 : Math.max(120, 3 * this.frameCost);
     clearTimeout(this.meshT);
+    const redraw = () => { this.lastMesh = performance.now(); this.frameCost = this.awaySum; this.awaySum = 0; this.updatePending(); this.updateStockMesh(); };
     if (S.done < target) {
       this.simT = setTimeout(() => this.pumpSim(), 0);
-      if (now - (this.lastMesh || 0) > gap) { this.lastMesh = now; this.updateStockMesh(); }
+      if (now - (this.lastMesh || 0) > gap) redraw();
+      this.showSimProgress(target);
+      this.pumpEnd = performance.now();
       return;
     }
-    if (this.simFull || target >= tp.n || now - (this.lastMesh || 0) > gap) { this.lastMesh = now; this.updateStockMesh(); }
-    else this.meshT = setTimeout(() => { this.lastMesh = performance.now(); this.updateStockMesh(); }, gap);
+    this.pumpEnd = 0; this.awaySum = 0;
+    if (this.simFull || target >= tp.n || now - (this.lastMesh || 0) > gap) redraw();
+    else this.meshT = setTimeout(redraw, gap);
+    this.showSimProgress(target);
+  }
+  /** With the toolpath hidden on a dense carving: the lines the material preview has not carved yet. */
+  updatePending() {
+    const P = this.pendingLines, S = this.sim, n = this.job?.tp?.n || 0; if (!P) return;
+    const target = Math.min(this.simTarget ?? n, n);
+    P.visible = !!S && this.dense && !this.opts.lines && this.opts.stock && S.done < target;
+    if (!P.visible) return;
+    const a = lowerBound(this.feedIdx, Math.max(1, S.done)), b = lowerBound(this.feedIdx, target);
+    P.geometry.setDrawRange(a * 2, Math.max(0, b - a) * 2);
+  }
+  /** "Building the 3D preview… 40 %" while the material takes more than a moment to carve. */
+  showSimProgress(target) {
+    const S = this.sim, el = this.simNote; if (!el) return;
+    if (!S || S.done >= target || this.liveTool) { el.style.display = 'none'; this.simStart = 0; return; }
+    const now = performance.now(); if (!this.simStart) this.simStart = now;
+    if (now - this.simStart < 400) return;
+    const n = this.job.tp.n;
+    el.textContent = 'Building the 3D preview' + (target >= n ? ` … ${Math.floor(100 * S.done / Math.max(1, target))} %` : ' …');
+    el.style.display = '';
   }
   /** True while the preview material is still being carved. */
   get simBusy() { return !!(this.sim && this.job?.tp && this.sim.done < Math.min(this.simTarget, this.job.tp.n)); }
@@ -283,7 +319,7 @@ export class Viewer3D {
       m.transparent = over; m.opacity = over ? 0.45 : 1; m.depthWrite = !over; m.needsUpdate = true;
     }
     if (this.stockMesh) { this.stockMesh.visible = this.opts.stock; this.stockBox.visible = this.opts.stock; }
-    this.updateTrail();
+    this.updateTrail(); this.updatePending();
     this.render();
   }
 
@@ -320,7 +356,7 @@ export class Viewer3D {
     this.controls.update();
     this.render();
   }
-  dispose() { this.ro.disconnect(); this.clear(); this.renderer.dispose(); this.renderer.domElement.remove(); }
+  dispose() { this.ro.disconnect(); this.clear(); this.renderer.dispose(); this.renderer.domElement.remove(); this.simNote?.remove(); }
 }
 
 function lowerBound(arr, v) { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; } return lo; }

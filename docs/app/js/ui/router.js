@@ -265,7 +265,15 @@ export class RouterWorkspace {
   buildCenter() {
     const vbtn = (label, v) => { const b = h('button', { class: 'chip', type: 'button' }, label); b.onclick = () => this.viewer.setView(v); return b; };
     this.togs = {};
-    const tog = (label, key, on) => { const c = this.togs[key] = h('input', { type: 'checkbox', checked: on }); c.onchange = () => this.viewer.setOptions({ [key]: c.checked }); return h('label', { class: 'check' }, c, ' ' + label); };
+    const tog = (label, key, on) => {
+      const c = this.togs[key] = h('input', { type: 'checkbox', checked: on });
+      c.onchange = () => {
+        this.viewer.setOptions({ [key]: c.checked });
+        // never an empty view: hiding the material brings the toolpath back
+        if (key === 'stock' && !c.checked && !this.togs.lines.checked) { this.togs.lines.checked = true; this.viewer.setOptions({ lines: true }); }
+      };
+      return h('label', { class: 'check' }, c, ' ' + label);
+    };
     this.banner = h('div', { class: 'rt-banner' });
     const bar = h('div', { class: 'rt-vbar' },
       vbtn('3D', 'iso'), vbtn('Top (X/Y)', 'top'), vbtn('Front (X/Z)', 'front'), vbtn('Side (Y/Z)', 'right'),
@@ -915,9 +923,11 @@ export class RouterWorkspace {
     const v = this.viewer, c = this.togs?.lines; if (!c || v.is2D || !v.job) return;
     const dense = !!v.dense; if (dense === this.lastDense) return;
     this.lastDense = dense;
-    if (c.checked === !dense) return;
-    c.checked = !dense; v.setOptions({ lines: !dense });
-    if (dense && !this.denseTold) { this.denseTold = true; toast('This carving is made of thousands of close cutting lines, so the preview hides them and shows the wood being carved, with a short trail behind the bit. Tick Toolpath above the preview to see every line.', 'info', 10000); }
+    const show = !dense || !this.togs.stock.checked;   // with the material hidden, the lines are all there is to see
+    if (c.checked === show) return;
+    c.checked = show; v.setOptions({ lines: show });
+    if (show) return;
+    if (!this.denseTold) { this.denseTold = true; toast('This carving is made of thousands of close cutting lines. They show while the 3D preview is being built, then make way for the carved wood, so you can see the carving (when playing, a short trail follows the bit). Tick Toolpath above the preview to keep every line shown.', 'info', 10000); }
   }
 
   // ============================================================ playback
