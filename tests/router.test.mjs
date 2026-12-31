@@ -633,7 +633,7 @@ test('like a laser engraver: lines along X from the bottom, back and forth, foll
   const restarts = (lines, up = true) => lines.reduce((n, l, k) => n + (k && (up ? l.y < lines[k - 1].y - 1e-6 : l.y > lines[k - 1].y + 1e-6) ? 1 : 0), 0);
   // back and forth: each pass starts left to right, and every next line goes the other way
   const backAndForth = lines => lines.every((l, k) => (l.x1 > l.x0) === (k === 0 || l.y < lines[k - 1].y - 1e-6 ? true : !(lines[k - 1].x1 > lines[k - 1].x0)));
-  // carve out: flat floors cut by the passes in lines, never outside the shape, then one pass around the edge
+  // carve out: flat floors cut by the passes in lines, never outside the shape, then around the edge pass by pass
   const P = job({ op: 'pocket', depth: 3, passDepth: 1, tool: { type: 'flat', dia: 3.175 }, stepover: 40 });
   const pr = await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, P, device, { name: 'sq' });
   const ptp = checkProgram(pr.gcode, P), R = 3.175 / 2;
@@ -649,8 +649,10 @@ test('like a laser engraver: lines along X from the bottom, back and forth, foll
   assert.equal(restarts(pl), 2, 'three passes, each from the bottom up');
   assert.ok(pl.length > 20 && backAndForth(pl), 'back and forth: the first line left to right, the next right to left');
   const edge = pr.chains.filter(c => c.edge);
-  assert.equal(edge.length, 1, 'one pass around the edge');
-  assert.ok(edge[0].pts.every(p => Math.abs(p[2] + 3) < 1e-9) && Math.abs(Math.min(...edge[0].pts.map(p => p[0])) - (10 + R)) < 0.02, 'the edge pass is at the depth, one radius in');
+  // the edge steps down one pass at a time without lifting (one pass at the full depth dug the bit in)
+  assert.deepEqual(edge.map(c => +c.pts[0][2].toFixed(3)), [-1, -2, -3], 'around the edge once per pass, down to the depth');
+  assert.ok(edge.every((c, k) => c.pts.every(p => Math.abs(p[2] - c.pts[0][2]) < 1e-9) && (k === 0 || c.continue)), 'each round level, the next straight after it');
+  assert.ok(Math.abs(Math.min(...edge[2].pts.map(p => p[0])) - (10 + R)) < 0.02, 'the edge pass is one radius in');
   // one direction when asked: every line left to right, the bit lifting between lines
   const ow = await cam.buildRouterJob({ polys: [rect(10, 10, 50, 35)] }, { ...P, lineDir: 'oneway' }, device, { name: 'sq' });
   assert.ok(cutLines(lineChains(ow)).every(l => l.x1 > l.x0), 'one direction: every line left to right');
@@ -1015,4 +1017,62 @@ test('streaming to GRBL: lines sent without spaces, errors show the line as writ
     const cut = moves.filter(l => /Z-/.test(l));
     assert.ok(cut.length > 0 && cut.every(l => /^G1(X|Y|Z)/.test(l)), 'cutting moves arrive whole');
   } finally { await ctl.disconnect(); }
+});
+
+/** Simulate the wood under a flat end mill: the deepest the bit cuts into wood that is still there, over every move. */
+function deepestBite(gcode, dia) {
+  const C = 0.1, R = dia / 2, X0 = -5, Y0 = -5, W = Math.ceil(120 / C), H = Math.ceil(100 / C), top = new Float32Array(W * H);
+  const disc = []; const n = Math.ceil(R / C);
+  for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) if (Math.hypot(i * C, j * C) <= R) disc.push(j * W + i);
+  let x = 0, y = 0, z = 5, worst = 0, where = '';
+  for (const l of gcode.split('\n')) {
+    if (!/^G[01]\b/.test(l)) continue;
+    const g = k => { const m = new RegExp(k + '(-?[\\d.]+)').exec(l); return m ? +m[1] : null; };
+    const X = g('X') ?? x, Y = g('Y') ?? y, Z = g('Z') ?? z;
+    if (Math.min(z, Z) < 0) {
+      const steps = Math.max(1, Math.ceil(Math.hypot(X - x, Y - y) / C));
+      for (let k = 1; k <= steps; k++) {
+        const u = k / steps, pz = z + (Z - z) * u; if (pz >= 0) continue;
+        const c0 = Math.round((y + (Y - y) * u - Y0) / C) * W + Math.round((x + (X - x) * u - X0) / C);
+        for (const d of disc) { const c = c0 + d; if (top[c] > pz) { if (top[c] - pz > worst) { worst = top[c] - pz; where = l; } top[c] = pz; } }
+      }
+    }
+    x = X; y = Y; z = Z;
+  }
+  return { worst, where };
+}
+
+test('carve out never digs in: the edge steps down pass by pass, links between lines stay up', async () => {
+  const tool = cam.toolFromPreset('flat-3175');
+  const ring = (cx, cy, rx, ry, k, dir = 1) => ({ closed: true, pts: Array.from({ length: k }, (_, i) => { const a = dir * i / k * 2 * Math.PI; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; }) });
+  // a band at an angle: the lines along X cross it, and the links between them go across the corners
+  const band = { closed: true, pts: [[5, 2], [11, 2], [45, 38], [39, 38]] };
+  for (const [name, polys] of [['rectangle', [{ closed: true, pts: [[0, 0], [50, 0], [50, 40], [0, 40]] }]], ['ring', [ring(25, 20, 23, 18, 90), ring(25, 20, 8, 6, 60, -1)]], ['band', [band]]]) {
+    for (const order of ['ltr', 'shapes']) {
+      const O = job({ op: 'pocket', depth: 3, passDepth: 1, tool, bit: 'flat-3175', width: 50, height: 40, order });
+      const r = await cam.buildRouterJob({ polys }, O, device, { name });
+      checkProgram(r.gcode, O);
+      const b = deepestBite(r.gcode, tool.dia);
+      assert.ok(b.worst <= 1.05, `${name}, ${order}: the bit cut ${b.worst.toFixed(2)} mm into the wood in one go (${b.where}); one pass is 1 mm`);
+      const zs = [...r.gcode.matchAll(/Z(-?[\d.]+)/g)].map(m => +m[1]);
+      assert.ok(Math.abs(Math.min(...zs) + 3) < 1e-6, `${name}, ${order}: carved to the depth set`);
+    }
+  }
+  // colour layers of a picture: between the lines the deepest colour can be a sliver no level above has cut, and the
+  // links between lines used to follow it straight down (3 mm in one go)
+  const w = 240, h = 160, rgba = new Uint8ClampedArray(w * h * 4);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const r = Math.hypot((i - 70) / 50, (j - 80) / 50);
+    let v = r < 1 ? 0.35 + 0.65 * r * r : 1;
+    if (Math.abs(Math.hypot(i - 170, j - 80) - 40) < 8) v = 0.1;
+    if (i > 150 && i < 190 && j > 20 && j < 50) v = 0;
+    v = Math.max(0, Math.min(1, v + 0.04 * Math.sin(i * 0.9) * Math.sin(j * 0.7)));
+    rgba.set([v * 255, v * 255, v * 255, 255], (j * w + i) * 4);
+  }
+  const img = await import('../src/js/core/image.js');
+  const layers = img.colorLayers(rgba, w, h, 3), depths = img.defaultLayerDepths(layers, 3);
+  const L = job({ op: 'layers', layerCount: 3, layerDepths: depths, depth: Math.max(...depths), passDepth: 1, tool, bit: 'flat-3175', width: 60, height: 40 });
+  const lr = await cam.buildRouterJob({ gray: new Float32Array(w * h).fill(1), w, h, layers }, L, device, { name: 'layers' });
+  const lb = deepestBite(lr.gcode, tool.dia);
+  assert.ok(lb.worst <= 1.05, `colour layers: the bit cut ${lb.worst.toFixed(2)} mm into the wood in one go (${lb.where}); one pass is 1 mm`);
 });

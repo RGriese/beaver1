@@ -738,7 +738,11 @@ export async function reliefToolpath(src, O, onProgress) {
           const a = prev.pts[prev.pts.length - 1], b = r.pts[0];
           const hop = Math.hypot(b[0] - a[0], b[1] - a[1]);
           if (hop <= Math.max(2 * dia, 3 * g.dv * vstep)) {
-            const link = linkAlong(a, b, (x, y) => clear(Math.max(Math.min(0, sampleZc(S, x, y) + leave), lv)), Math.min(dx, dy));
+            // a link between lines is only a shortcut: it never goes below the higher of its two ends. Between the
+            // lines the surface can dip where no level above has cut (a sliver of a deep area), and a link that
+            // followed it went straight to that depth in uncut wood: the bit dug in (up to the full depth)
+            const lo = linkFloor(a, b);
+            const link = linkAlong(a, b, (x, y) => clear(Math.max(Math.min(0, sampleZc(S, x, y) + leave), lv, lo)), Math.min(dx, dy));
             chain.pts = rdp3(tentRides([a, ...link, ...r.pts], CLEAR).slice(1), tol);
             chain.continue = true;
           }
@@ -789,7 +793,8 @@ export async function reliefToolpath(src, O, onProgress) {
       if (prev) {
         const a = prev.pts[prev.pts.length - 1], b = r.pts[0];
         if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= Math.max(2 * dia, 3 * g.dv * vstep, 3)) {
-          chain.pts = rdp3(tentRides([a, ...linkAlong(a, b, (x, y) => clear(Math.min(0, sampleZc(S, x, y))), Math.min(dx, dy)), ...r.pts], CLEAR).slice(1), tol);
+          const lo = linkFloor(a, b);   // never below the higher end, as for the roughing links
+          chain.pts = rdp3(tentRides([a, ...linkAlong(a, b, (x, y) => clear(Math.max(Math.min(0, sampleZc(S, x, y)), lo)), Math.min(dx, dy)), ...r.pts], CLEAR).slice(1), tol);
           chain.continue = true;
         }
       }
@@ -868,6 +873,8 @@ export async function photoToolpath(src, O, onProgress) {
   return { chains, warnings, minZ: -dmax, photo: { lines, spacing: sp, maxDepth: dmax, firstY: surfaceY(0) } };
 }
 
+/** The lowest a link between two lines may go: the higher of its ends (an end riding above the wood counts as the surface). */
+function linkFloor(a, b) { return Math.min(0, Math.max(a[2], b[2])); }
 function sampleZc(S, x, y) {
   const i = Math.max(0, Math.min(S.cols - 1, Math.round(x / S.dx))), j = Math.max(0, Math.min(S.rows - 1, Math.round(y / S.dy)));
   return S.zc(j * S.cols + i);
@@ -1259,10 +1266,17 @@ export function vectorToolpath(polys, O) {
     const D = tidy(offsetPolys(region, -R, 'round'));
     if (!D.length) return { chains, warnings: ['The dark areas are narrower than the tool, so nothing can be pocketed. Use a smaller tool or a bigger size.'] };
     if (O.edgeOnly) {
-      // after carving in lines: one pass around the edge of each shape at its depth, left to right, for crisp walls
-      const z = -Math.abs(+O.depth || 0);
+      // after carving in lines: around the edge of each shape, left to right, for crisp walls. The lines leave a strip
+      // of wood along the walls as deep as the shape, so the edge steps down in the same passes as the lines (it used
+      // to go round at the full depth in one go and the bit dug in, three times deeper than a pass)
+      const total = Math.abs(+O.depth || 0), pd = Math.abs(+O.passDepth || 0) || total;
+      const n = Math.max(1, Math.ceil(total / pd - 1e-9)), zs = Array.from({ length: n }, (_, k) => -total * (k + 1) / n);
       const rings = D.map(p => ({ closed: true, pts: ccw(p.pts, (areaOf(p.pts) > 0) === conventional) }));
-      for (const r of orderLoops(rings, [0, 0], false, O.cutOrder === 'ltr')) chains.push({ pts: r.pts.concat([r.pts[0]]).map(p => [p[0], p[1], z]), approach: 1, edge: true });
+      for (const r of orderLoops(rings, [0, 0], false, O.cutOrder === 'ltr')) {
+        const ring = r.pts.concat([r.pts[0]]);
+        // each level straight after the one above, without lifting: the bit steps down one pass where it is
+        zs.forEach((z, k) => chains.push({ pts: ring.map(p => [p[0], p[1], z]), approach: 1, edge: true, ...(k ? { continue: true } : {}) }));
+      }
       const missed = boolean(region, boolean(offsetPolys(D, R, 'round'), [], 'union'), 'difference').reduce((a, p) => a + Math.abs(areaOf(p.pts)), 0);
       if (missed > 1) warnings.push(`About ${Math.round(missed)} mm² of the dark areas is narrower than the tool and stays uncut.`);
       return { chains, warnings };

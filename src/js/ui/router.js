@@ -29,8 +29,6 @@ const OP_INFO = {
   pocket: { title: 'Carve out', text: 'Clears the dark areas to a flat depth, like a sign or an inlay pocket.', bit: 'flat-3175', depth: 2 },
   layers: { title: 'Colour layers', text: 'Each colour of the picture is a layer, and you choose how deep each one is cut.', bit: 'flat-3175', depth: 3 },
   outline: { title: 'Engrave lines', text: 'Follows the outlines of the dark areas, like drawing with the bit.', bit: 'v60', depth: 1 },
-  outside: { title: 'Cut out', text: 'Cuts the shape out of the material along the outside, with tabs to hold it.', bit: 'flat-3175', depth: null },
-  inside: { title: 'Cut inside', text: 'Cuts along the inside of the outlines, e.g. to cut holes.', bit: 'flat-3175', depth: null },
 };
 /** The three main carving buttons. 3D cut and High resolution carve are 3D carving; Outline trace engraves the outlines. */
 const QUICK = {
@@ -87,6 +85,11 @@ export class RouterWorkspace {
       this.O.myDepth = { carve: k === 'carve' && d > 0 ? d : null, cut: null };
     }
     delete this.O.depthWanted;
+    // Cut out and Cut inside are no longer carving types (the cut-out layer cuts the piece out): 3D cut instead
+    if (this.O.op === 'outside' || this.O.op === 'inside') {
+      Object.assign(this.O, { op: 'relief', hires: false, depth: this.O.myDepth?.carve > 0 ? this.O.myDepth.carve : 3 });
+      this.cutTypeGone = true;
+    }
     this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
     this.job = null;           // { name, gcode, tp, est, stock, tool, warnings, fromFile }
     this.genToken = 0;
@@ -99,6 +102,7 @@ export class RouterWorkspace {
     app.ctl.addEventListener('firmware', () => { this.refresh(); this.checkSpindleSettings(); });
     app.ctl.addEventListener('notice', e => { if (app.mode === 'router') alertDialog(e.detail.reason ? 'Z probe' : 'Machine', e.detail.msg); });
     this.refresh();
+    if (this.cutTypeGone) setTimeout(() => toast('Cut out and Cut inside are no longer carving types, so Beaver switched to 3D cut. To cut the piece out of the material, tick Cut out (layer 2), under the artwork.', 'info', 10000), 600);
   }
   get device() { return this.app.routerDevice; }
   save() { saveJSON('routerCam', this.O); }
@@ -199,7 +203,6 @@ export class RouterWorkspace {
       { key: 'lineSpacing', label: 'Detail (line spacing)', type: 'select', numeric: true, options: [[0.3, 'Fine: 0.3 mm lines (slowest)'], [0.45, 'Normal: 0.45 mm lines'], [0.7, 'Bold: 0.7 mm lines (fastest)']], show: o => o.op === 'photo', help: 'Closer lines show more detail but take longer. The grooves get deeper with wider spacing.' },
       { key: 'finish', label: 'Board surface', type: 'select', options: { bare: 'Bare wood: the grooves look dark', painted: 'Painted dark first: the grooves show light wood (most contrast)' }, show: o => o.op === 'photo' },
       { key: 'stepover', label: 'Detail (bit overlap)', type: 'select', numeric: true, options: o => o.op === 'relief' || o.op === 'vcarve' ? [[5, 'Finest (slowest)'], [8, 'Fine'], [15, 'Normal'], [25, 'Draft (fastest)']] : [[30, 'Fine'], [40, 'Normal'], [55, 'Fast']], show: o => ['relief', 'vcarve', 'pocket', 'layers'].includes(o.op) && (o.op !== 'vcarve' || cam.inLines(o)) && !(o.op === 'relief' && o.hires), help: 'How far apart the lines are, as a share of the bit width. Closer lines carve finer detail but take longer.' },
-      { key: 'tabs', label: 'Holding tabs', type: 'check', show: o => o.op === 'outside' || o.op === 'inside' },
     ], O, { prefs: app.prefs, onChange: (k, v) => this.onSize(k, v) });
     this.forms.push(this.sizeForm);
     // 6. picture adjustments
@@ -222,14 +225,11 @@ export class RouterWorkspace {
       { key: 'scanStart', label: 'Start at', type: 'select', options: { bottom: 'Bottom (front), working back', top: 'Top (back), working forward' }, show: o => cam.inLines(o) && cam.cutInLines(o), help: 'A laser engraver starts at the bottom of the picture and works up. Start at the top to carve the picture in reading order.' },
       { key: 'edgePass', label: 'Fill + edge: one pass around the edges at the end', type: 'check', show: o => cam.inLines(o) && (o.op === 'pocket' || (o.op === 'layers' && this.src?.kind !== 'vector')), help: 'After the lines, one pass along the edge of each shape at its depth, so the walls are crisp instead of stepped by the lines.' },
       { key: 'scan', label: 'Scan angle', type: 'select', options: { x: '0°: lines along X', y: '90°: lines along Y', xy: 'Cross-hatch: X, then Y (smoothest 3D)' }, show: o => cam.cutInLines(o) && o.op !== 'photo' },
-      { key: 'cutOrder', label: 'Cut order', type: 'select', options: { planner: 'Inner first, shortest travel', ltr: 'Left to right' }, show: o => ['outline', 'outside', 'inside', 'pocket', 'layers'].includes(o.op), help: 'Inner shapes first, shortest travel: like a laser cut planner, holes are cut before the shape around them (so the part stays put), then the bit goes to the nearest next shape and starts at its nearest point.' },
+      { key: 'cutOrder', label: 'Cut order', type: 'select', options: { planner: 'Inner first, shortest travel', ltr: 'Left to right' }, show: o => ['outline', 'pocket', 'layers'].includes(o.op), help: 'Inner shapes first, shortest travel: like a laser cut planner, holes are cut before the shape around them (so the part stays put), then the bit goes to the nearest next shape and starts at its nearest point.' },
       { key: 'roughStepover', label: 'Roughing overlap (%)', type: 'number', min: 5, max: 90, show: o => o.op === 'relief' },
       { key: 'leave', label: 'Leave for finishing pass', type: 'len', min: 0, show: o => o.op === 'relief' },
       { key: 'resolution', label: 'Sample spacing along the lines', type: 'len', min: 0.02, step: 0.01, show: o => o.op === 'relief' || o.op === 'photo', help: 'At most 0.085 mm (300 dpi).' },
       { key: 'direction', label: 'Cutting direction', type: 'select', options: { conventional: 'Conventional (recommended)', climb: 'Climb' }, show: o => !['relief', 'photo', 'outline'].includes(o.op) },
-      { key: 'tabCount', label: 'Tabs per cut', type: 'number', int: true, min: 1, max: 20, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
-      { key: 'tabWidth', label: 'Tab width', type: 'len', min: 0.5, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
-      { key: 'tabHeight', label: 'Tab height', type: 'len', min: 0.2, show: o => o.tabs && (o.op === 'outside' || o.op === 'inside') },
       { key: 'minArea', label: 'Ignore specks smaller than (mm²)', type: 'number', min: 0, show: o => o.op !== 'relief' && o.op !== 'photo' },
       { type: 'heading', label: 'Machine' },
       { key: 'safeZ', label: 'Safe height above material', type: 'len', min: 1 },
@@ -414,7 +414,7 @@ export class RouterWorkspace {
       O.bit = id; this.applyBit(id); O.bitManual = false;
       notes.push(`bit changed to ${cam.TOOL_PRESETS.find(t => t.id === id).name}`);
     }
-    if (m.engraveOnly && ['outside', 'inside', 'pocket', 'layers'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
+    if (m.engraveOnly && ['pocket', 'layers'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
     if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) notes.push(`it is carved no deeper than ${m.maxDepth} mm, so your ${fmtNum(Math.abs(O.depth), 2)} mm depth stops there`);
     if (notes.length) toast(`${m.name}: ${notes.join(', ')}.`, 'info', 6000);
   }
@@ -679,7 +679,7 @@ export class RouterWorkspace {
     const lines = cam.cutInLines(O) && O.op !== 'photo' || (O.op === 'photo' && cam.inLines(O));
     const top = cam.inLines(O) && O.scanStart === 'top', alongY = O.scan === 'y' && O.op !== 'photo';
     const how = lines ? `Scanned in lines like a laser engraver: lines along ${alongY ? 'Y' : 'X'}${O.scan === 'xy' && O.op !== 'photo' ? ', then along Y' : ''}, starting at the ${alongY ? (top ? 'left, from the back' : 'left') : top ? 'top' : 'bottom'}, ${O.lineDir === 'zigzag' || !cam.inLines(O) ? 'back and forth' : 'every line left to right'}, the bit going up and down with the highs and lows. `
-      : ['outline', 'outside', 'inside'].includes(O.op) ? (O.cutOrder === 'ltr' ? 'The shapes are cut in order from left to right. ' : O.op === 'outline' ? 'The shapes are cut in the order with the least travel. ' : 'Inner shapes are cut first, then the nearest next shape. ') : '';
+      : O.op === 'outline' ? (O.cutOrder === 'ltr' ? 'The shapes are cut in order from left to right. ' : 'The shapes are cut in the order with the least travel. ') : '';
     this.passNote.textContent = how + (O.op === 'vcarve' && cam.inLines(O)
       ? (O.tool.type !== 'vbit' ? 'V-carve needs a V-bit: choose one under Bit.'
         : `Every line becomes a V-groove exactly as wide as it is in the picture, up to ${fmtNum(E.depth, 2)} mm deep where a shape is ${fmtNum(2 * (E.depth * Math.tan((+O.tool.angle || 60) * Math.PI / 360) + (+O.tool.tip || 0) / 2), 2)} mm wide or wider; wider shapes get a flat floor. ${n > 1 ? `${n} passes (${steps}), then a last pass that follows the grooves exactly.` : 'One pass.'}`)
