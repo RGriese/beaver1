@@ -143,8 +143,9 @@ export function checkCutting(O, device = {}) {
   else if (chip > hi * 1.5) out.push({ level: 'danger', msg: `Chip load ${fmt(chip)} mm is far too high: this can snap the bit. Lower the feed or raise the rpm.` });
   else if (chip > hi * 1.05) out.push({ level: 'warn', msg: `Chip load ${fmt(chip)} mm is high: risk of chipping or breaking the bit. Lower the feed or raise the rpm.` });
   const cone = vbitConeDepth(tool), depth = Math.abs(+O.depth || 0);
-  // hand carved: the point cuts sloping walls, so the carving may go deeper than the V (carvedWalls keeps the shank clear)
-  if (O.op !== 'photo' && !(O.op === 'relief' && reliefStyle(O) === 'carved') && depth > cone + 0.01) out.push({ level: 'warn', msg: `This V-bit is ${fmtLen(+tool.dia)} wide, so its point is only ${(Math.round(cone * 100) / 100)} mm long. Deeper than that, its straight part cuts too and the lines come out wider than planned. Set the depth to ${(Math.floor(cone * 100) / 100)} mm or less.` });
+  // hand carved stops at the end of the V by itself (carvedWalls); elsewhere the straight part would cut too
+  if (O.op === 'relief' && reliefStyle(O) === 'carved' && depth > cone + 0.01) out.push({ level: 'info', msg: `This V-bit's V is only ${(Math.round(cone * 100) / 100)} mm long, so Hand carved stops at ${(Math.floor(cone * 100) / 100)} mm deep, not the ${+depth.toFixed(2)} mm set. For deeper carving choose a wider V-bit.` });
+  else if (O.op !== 'photo' && depth > cone + 0.01) out.push({ level: 'warn', msg: `This V-bit is ${fmtLen(+tool.dia)} wide, so its point is only ${(Math.round(cone * 100) / 100)} mm long. Deeper than that, its straight part cuts too and the lines come out wider than planned. Set the depth to ${(Math.floor(cone * 100) / 100)} mm or less.` });
   const pd = +O.passDepth || 0, dia = +tool.dia || 3.175;
   if (pd > sug.passDepth * 2 || pd > dia) out.push({ level: 'danger', msg: `${pd} mm per pass is much deeper than the suggested ${sug.passDepth} mm: high risk of breaking the bit.` });
   else if (pd > sug.passDepth * 1.25) out.push({ level: 'warn', msg: `${pd} mm per pass is deeper than the suggested ${sug.passDepth} mm.` });
@@ -374,30 +375,24 @@ const tick = () => new Promise(r => setTimeout(r, 0));
  */
 export const RELIEF_STYLES = { normal: 'Normal', carved: 'Hand carved', emboss: 'Emboss', raised: 'Raised', shaded: 'Shaded' };
 
-/** The round shank above a V-bit's point: 1/8" on small bits, as wide as the bit on bigger ones (radius, mm). */
-export const shankRadius = tool => Math.max((+tool?.dia || 3.175) / 2, 3.175 / 2);
-
 /**
  * Hand carved: the walls of every stroke slope in at one angle for the whole design and meet in a crease, so wider
  * strokes go deeper, like hand-carved lettering. halfWidth is half the width of the widest stroke (mm). The walls are
  * set so that stroke just reaches the depth, but never steeper than a V-bit's own V (its point cuts and its sides stay
- * clear of the walls), and, where the crease goes deeper than the V is long, shallow enough that the round shank
- * above the V clears them. Returns { tan: across per down, angle: between the walls (deg), crease: deepest (mm),
- * limit: 'depth' | 'bit' | 'shank' }.
+ * clear of the walls). With a V-bit nothing goes deeper than its V is long: above the V the bit does not cut, it only
+ * rubs. Returns { tan: across per down, angle: between the walls (deg), crease: deepest (mm), depth: the depth used
+ * (mm), limit: 'depth' | 'bit' (walls held to the V's angle) | 'vlength' (depth held to the V's length) }.
  */
 export function carvedWalls(halfWidth, depth, tool = {}) {
-  const D = Math.max(0.01, Math.abs(+depth || 0)), w = Math.max(1e-6, +halfWidth || 0);
-  let tan = w / D, limit = 'depth';
+  const w = Math.max(1e-6, +halfWidth || 0);
+  let D = Math.max(0.01, Math.abs(+depth || 0)), limit = 'depth';
+  if (tool.type === 'vbit') { const cone = vbitConeDepth(tool); if (D > cone + 1e-9) { D = cone; limit = 'vlength'; } }
+  let tan = w / D;
   if (tool.type === 'vbit') {
-    const bitTan = Math.tan(Math.max(1, Math.min(179, +tool.angle || 60)) * Math.PI / 360), cone = vbitConeDepth(tool);
-    if (tan < bitTan) { tan = bitTan; limit = 'bit'; }
-    if (w / tan > cone + 1e-9) {
-      const Rs = shankRadius(tool);
-      if (w <= Rs) { tan = w / cone; limit = 'shank'; }              // the crease just reaches the end of the V
-      else if (tan < Rs / cone) { tan = Rs / cone; limit = 'shank'; }
-    }
+    const bitTan = Math.tan(Math.max(1, Math.min(179, +tool.angle || 60)) * Math.PI / 360);
+    if (tan < bitTan - 1e-12) { tan = bitTan; limit = 'bit'; }
   }
-  return { tan, angle: 2 * Math.atan(tan) * 180 / Math.PI, crease: Math.min(D, w / tan), limit };
+  return { tan, angle: 2 * Math.atan(tan) * 180 / Math.PI, crease: Math.min(D, w / tan), depth: D, limit };
 }
 export const reliefStyle = O => RELIEF_STYLES[O.reliefStyle] ? O.reliefStyle : O.darkIsDeep === false ? 'emboss' : 'normal';
 
@@ -586,7 +581,7 @@ async function carvedHeights(T, g, src, O, cols, rows, dx, dy, warnings) {
   }
   if (!(dMax > 0)) { warnings.push('Hand carved needs dark, filled shapes, such as letters: nothing in this picture is dark enough to carve. Check "Dark / light split" under Picture.'); return null; }
   const W = carvedWalls(dMax, depth, O.tool || {});
-  for (let c = 0; c < dist.length; c++) if (dist[c] > 0) T[c] = -Math.min(depth, dist[c] / W.tan);
+  for (let c = 0; c < dist.length; c++) if (dist[c] > 0) T[c] = -Math.min(W.depth, dist[c] / W.tan);
   return { ...W, width: 2 * dMax };
 }
 

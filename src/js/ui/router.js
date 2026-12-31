@@ -55,7 +55,7 @@ function bitWhy(q, style, t) {
   if (!t) return '';
   if (q === 'outline') return t.type === 'vbit' ? 'A V-bit draws fine, crisp lines: the deeper it goes, the wider the line.' : t.type === 'ball' ? 'A ball nose draws soft, rounded grooves as wide as the bit.' : 'A flat end mill cuts grooves with straight sides, as wide as the bit.';
   if (style === 'carved' && q !== 'outline') {
-    if (t.type === 'vbit') return `A V-bit's point cuts the sharp crease down the middle of each stroke and the sloping walls. Because the point does the cutting, the carving can go deeper than the V (${fmtNum(cam.vbitConeDepth(t), 2)} mm here), with the walls kept wide enough for the bit to fit. A wider V-bit (such as 6 mm) reaches deeper with steeper walls.`;
+    if (t.type === 'vbit') return `A V-bit's point cuts the sharp crease down the middle of each stroke and the sloping walls. It carves no deeper than its V is long (${fmtNum(cam.vbitConeDepth(t), 2)} mm here). A wider V-bit (such as 6 mm) can carve deeper letters.`;
     return 'This bit cannot cut a sharp crease: the strokes get a rounded or flat bottom instead. For the hand-carved look choose a V-bit.';
   }
   if (t.type === 'vbit') return `A V-bit has a sharp point, so it carves the finest detail and the crispest edges${style === 'raised' ? ', with sloped sides around the picture' : ''}. It can only go as deep as its V (${fmtNum(cam.vbitConeDepth(t), 2)} mm here).`;
@@ -81,6 +81,12 @@ export class RouterWorkspace {
     if (this.O.bit === 'v60' && this.O.tool?.type === 'vbit' && +this.O.tool.dia === 6) this.applyBit('v60');
     // Emboss is no longer one of the style buttons (Hand carved took its place): carve such settings Normal
     if (cam.reliefStyle(this.O) === 'emboss') Object.assign(this.O, { reliefStyle: 'normal', darkIsDeep: true });
+    // your depths: one for carving, one for cutting out. Beaver never changes them; only you do
+    if (!this.O.myDepth || typeof this.O.myDepth !== 'object') {
+      const k = this.depthKind(this.O.op), d = Math.abs(+this.O.depth || 0);
+      this.O.myDepth = { carve: k === 'carve' && d > 0 ? d : null, cut: null };
+    }
+    delete this.O.depthWanted;
     this.src = null;           // { kind: 'image'|'vector', name, gray,w,h | polys,natW,natH, thumb }
     this.job = null;           // { name, gcode, tp, est, stock, tool, warnings, fromFile }
     this.genToken = 0;
@@ -185,7 +191,8 @@ export class RouterWorkspace {
       { key: 'placeX', label: 'From left edge', type: 'len' },
       { key: 'placeY', label: 'From front edge', type: 'len' },
       { type: 'button', label: 'Centre on material', onClick: () => { this.centre(); } },
-      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the darkest part (3D carving) or for the whole cut.', show: o => o.op !== 'photo' && o.op !== 'layers' },
+      { key: 'depth', label: 'Carving depth', type: 'len', min: 0.01, help: 'How deep the bit goes at the deepest point (3D carving) or for the whole cut. Beaver never changes this number; only you do.', show: o => o.op !== 'photo' && o.op !== 'layers' },
+      { type: 'note', label: o => this.depthNote(o), warn: o => this.depthLimit(o).limited, show: o => !!this.depthKind(o.op) },
       { key: 'passMode', label: 'Passes', type: 'select', options: { auto: 'Automatic (safe for the bit)', count: 'Choose the number of passes' }, help: 'The bit goes down a little at a time instead of plunging to the full depth at once.', show: o => !['photo', 'layers', 'vcarve'].includes(o.op) },
       { key: 'passes', label: 'Number of passes', type: 'number', int: true, min: 1, max: 500, show: o => o.passMode === 'count' && !['photo', 'layers', 'vcarve'].includes(o.op) },
       { key: 'vStep', label: 'Detail', type: 'select', numeric: true, options: [[0.03, 'Finest: 850 dpi (slowest to calculate)'], [0.05, 'Fine: 500 dpi'], [0.08, 'Standard: 300 dpi']], show: o => o.op === 'vcarve' && !cam.inLines(o), help: 'How finely Beaver finds the middle of each line. Every choice is at least 300 dpi.' },
@@ -408,11 +415,11 @@ export class RouterWorkspace {
       notes.push(`bit changed to ${cam.TOOL_PRESETS.find(t => t.id === id).name}`);
     }
     if (m.engraveOnly && ['outside', 'inside', 'pocket', 'layers'].includes(O.op)) { O.op = 'outline'; notes.push('switched to Engrave lines'); }
-    if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) { O.depth = m.maxDepth; notes.push(`depth set to ${m.maxDepth} mm`); }
+    if (m.maxDepth && Math.abs(O.depth) > m.maxDepth) notes.push(`it is carved no deeper than ${m.maxDepth} mm, so your ${fmtNum(Math.abs(O.depth), 2)} mm depth stops there`);
     if (notes.length) toast(`${m.name}: ${notes.join(', ')}.`, 'info', 6000);
   }
   setOp(op, quick = null) {
-    const O = this.O, info = OP_INFO[op];
+    const O = this.O, info = OP_INFO[op], prevKind = this.depthKind(O.op);
     O.op = op;
     if (!quick && op === 'relief') O.hires = false;
     const m = cam.MATERIALS[O.material] || {};
@@ -423,9 +430,10 @@ export class RouterWorkspace {
       if (!O.bitManual && bit && !m.needs) { O.bit = bit; this.applyBit(bit); }
     }
     if (op === 'vcarve' && O.tool?.type !== 'vbit' && !m.needs) { O.bit = 'v60'; this.applyBit('v60'); toast('V-carve uses a V-bit: Beaver switched to the 60° V-bit. Change it under Bit if yours is different.', 'info', 7000); }
-    O.depth = info.depth ?? Math.round((+O.thickness + 0.3) * 10) / 10; // cut-outs go just through the material
-    if (O.tool?.type === 'vbit' && op !== 'photo' && this.vbitCapped()) O.depth = Math.min(O.depth, Math.floor(cam.vbitConeDepth(O.tool) * 100) / 100); // stay within the V
-    if (m.maxDepth) O.depth = Math.min(O.depth, m.maxDepth);
+    // your depth: the same carving depth for every carving button; cut-outs go just through the material unless you set theirs
+    const k = this.depthKind(op), my = O.myDepth || (O.myDepth = { carve: null, cut: null });
+    if (k === 'carve') O.depth = my.carve > 0 ? my.carve : (my.carve = prevKind === 'carve' && Math.abs(+O.depth || 0) > 0 ? Math.abs(+O.depth) : info.depth);
+    else if (k === 'cut') O.depth = my.cut > 0 ? my.cut : Math.round((+O.thickness + 0.3) * 10) / 10;
     O.stepover = op === 'relief' ? 15 : op === 'vcarve' && cam.inLines(O) ? 8 : 40;   // V-carve in lines: close lines keep thin lines crisp
     if (op === 'photo') { O.smooth = 0; if (!O.lineSpacing) O.lineSpacing = 0.45; }
     this.changed();
@@ -437,8 +445,19 @@ export class RouterWorkspace {
     if (!c) return s;
     s += `The walls are ${Math.round(c.angle)}° apart, so the widest stroke (${fmtNum(c.width, 2)} mm) gets a crease ${fmtNum(c.crease, 2)} mm deep`;
     if (c.limit === 'bit') s += `; steeper walls would need a narrower V than this ${t.angle}° bit, so it stays shallower than the Depth`;
-    else if (c.limit === 'shank') s += `; this ${fmtNum(+t.dia, 2)} mm V-bit's round shank would rub steeper walls, so it stays shallower than the Depth (a wider V-bit, such as 6 mm, can go deeper)`;
+    else if (c.limit === 'vlength') s += `; this ${fmtNum(+t.dia, 2)} mm V-bit's V is only ${fmtNum(c.depth, 2)} mm long, so the carving stops there (a wider V-bit, such as 6 mm, can go deeper)`;
     return s + '. ';
+  }
+  /** Your depth as a control: type it, or step it down and up. */
+  depthControl() {
+    const O = this.O, inch = this.app.prefs?.units === 'in', k = inch ? 25.4 : 1, step = inch ? 0.254 : 0.1;
+    const show = v => fmtNum(v / k, inch ? 3 : 2);
+    const inp = h('input', { type: 'number', class: 'rt-depth-in', min: inch ? 0.004 : 0.1, step: inch ? 0.01 : 0.1, value: show(Math.abs(+O.depth || 0)), 'aria-label': 'Carving depth' });
+    const set = v => { if (!(v > 0)) { inp.value = show(Math.abs(+O.depth || 0)); return; } O.depth = Math.round(Math.max(0.01, v) * 1000) / 1000; this.onSize('depth', O.depth); };
+    inp.onchange = () => set(parseFloat(inp.value) * k);
+    inp.onkeydown = e => { if (e.key === 'Enter') inp.onchange(); };
+    const btn = (label, d, title) => { const b = h('button', { type: 'button', class: 'btn rt-depth-btn', title }, label); b.onclick = () => set(Math.max(step, Math.round((Math.abs(+O.depth || 0) + d) / step) * step)); return b; };
+    return h('div', { class: 'rt-depth' }, btn('−', -step, 'Shallower'), h('span', { class: 'inp-unit' }, inp, h('em', {}, inch ? 'in' : 'mm')), btn('+', step, 'Deeper'));
   }
   /** Which of the three buttons the current carving is, if any. */
   quickKey() { const O = this.O; return O.op === 'relief' ? (O.hires ? 'hires' : 'q3d') : O.op === 'outline' ? 'outline' : null; }
@@ -463,26 +482,39 @@ export class RouterWorkspace {
     if (Q.styles) O.reliefStyle = cam.reliefStyle(O);
     this.setOp(Q.op, q);
   }
+  /** A 3D style. The depth stays yours: a style never changes it. */
   setStyle(style) {
-    const O = this.O, q = this.quickKey(), was = O.tool, wasCarved = cam.reliefStyle(O) === 'carved';
+    const O = this.O, q = this.quickKey();
     O.reliefStyle = style;
     if (q) this.pickQuickBit(q);
-    // hand carved: the V-bit's point cuts the walls, so the depth is not held to the V; the usual 3 mm to start with
-    if (style === 'carved' && !wasCarved && O.tool?.type === 'vbit' && Math.abs(+O.depth || 0) < 3) {
-      const m = cam.MATERIALS[O.material] || {}; O.depth = m.maxDepth ? Math.min(3, m.maxDepth) : 3;
-    }
-    this.fitDepth(was);
     this.changed();
   }
-  /** Hand carved 3D: the V-bit's point cuts the sloping walls, so the depth may go past the V. */
-  vbitCapped() { return !(this.O.op === 'relief' && cam.reliefStyle(this.O) === 'carved'); }
-  /** After a bit change: a V-bit can only go as deep as its V; coming off a V-bit, the depth it limited goes back up. */
-  fitDepth(was) {
-    const O = this.O, t = O.tool, m = cam.MATERIALS[O.material] || {}, cone = tl => Math.floor(cam.vbitConeDepth(tl) * 100) / 100;
-    if (t?.type === 'vbit') { if (this.vbitCapped()) O.depth = Math.min(Math.abs(+O.depth || 0), cone(t)); }
-    else if (was?.type === 'vbit' && Math.abs(Math.abs(+O.depth || 0) - cone(was)) < 0.011) {
-      const d = OP_INFO[O.op]?.depth; if (d) O.depth = m.maxDepth ? Math.min(d, m.maxDepth) : d;
+  /** Which of your depths a carving type uses: the carving depth, the cut-out depth, or none (photo and colour layers have their own). */
+  depthKind(op = this.O.op) { return op === 'outside' || op === 'inside' ? 'cut' : op === 'photo' || op === 'layers' || !op ? null : 'carve'; }
+  /**
+   * How deep the job really goes. Always your depth, unless the bit or the material cannot go that deep: a V-bit cuts
+   * no deeper than its V (above it, it only rubs) and tile or steel only take shallow engraving. Then it is shallower, never deeper.
+   */
+  depthLimit(O = this.O, want = Math.abs(+O.depth || 0)) {
+    const m = cam.MATERIALS[O.material] || {}, t = O.tool || {};
+    let depth = want, why = '', fix = '';
+    if (m.maxDepth && depth > m.maxDepth + 1e-9) { depth = m.maxDepth; why = `${m.name.split(' (')[0]} is only engraved ${fmtNum(m.maxDepth, 2)} mm deep at the most`; }
+    if (t.type === 'vbit' && O.op !== 'photo') {
+      const cone = Math.floor(cam.vbitConeDepth(t) * 100) / 100;
+      if (depth > cone + 1e-9) { depth = cone; why = `the ${fmtNum(+t.dia, 2)} mm ${t.angle}° V-bit's V is only ${fmtNum(cone, 2)} mm long (above it the bit does not cut, it rubs)`; fix = this.depthKind(O.op) === 'cut' ? 'To cut through, choose a flat end mill.' : 'For the full depth choose a wider V-bit, such as the 6 mm one.'; }
     }
+    return { depth, want, why, fix, limited: depth < want - 1e-9 };
+  }
+  /** Under your depth: what the job will do with it. */
+  depthNote(O = this.O) {
+    const k = this.depthKind(O.op);
+    if (!k) return '';
+    const L = this.depthLimit(O);
+    if (!(L.want > 0)) return 'Set how deep to carve.';
+    const cut = k === 'cut';
+    return L.limited ? `⚠ This ${cut ? 'cuts' : 'carves'} ${fmtNum(L.depth, 2)} mm deep, not your ${fmtNum(L.want, 2)} mm: ${L.why}. ${L.fix}`.trim()
+      : cut ? `Beaver cuts exactly ${fmtNum(L.want, 2)} mm deep${L.want > +O.thickness ? ', just through the material' : ''}, never deeper. Only you change this number.`
+      : `Beaver carves exactly ${fmtNum(L.want, 2)} mm deep at the deepest point, never deeper. Only you change this number.`;
   }
   /** The panel under the three buttons: the style and the end bit for the project. */
   renderQuick() {
@@ -507,12 +539,11 @@ export class RouterWorkspace {
     if (!ids.includes(O.bit)) sel.append(h('option', { value: O.bit }, name(O.bit) + (O.bit === 'custom' ? '' : ' (your choice)')));
     sel.value = O.bit;
     sel.onchange = () => {
-      const was = O.tool;
       O.bit = sel.value; O.bitManual = true; this.applyBit(sel.value);
-      this.fitDepth(was);
       this.changed();
     };
     kids.push(h('div', { class: 'rt-qlabel' }, 'End bit for this project ', h('span', { style: 'text-transform:none;font-weight:400' }, '(★ recommended)')), sel, h('div', { class: 'rt-qhelp' }, bitWhy(q, cam.reliefStyle(O), O.tool)));
+    kids.push(h('div', { class: 'rt-qlabel' }, 'Carving depth'), this.depthControl(), h('div', { class: 'rt-qhelp rt-depth-note' + (this.depthLimit().limited ? ' warn' : '') }, this.depthNote()));
     if (QUICK[q].styles) {
       // the finish: lines along X, or cross-hatched (along X, then along Y) for the smoothest floors and edges
       const cross = O.scan === 'xy';
@@ -604,6 +635,7 @@ export class RouterWorkspace {
     const O = structuredClone(this.O);
     if (O.autoFeeds) { const s = cam.materialSettings(O.material, O.tool, this.device); Object.assign(O, { feed: s.feed, plunge: s.plunge, passDepth: s.passDepth, rpm: s.rpm }); }
     if (O.op === 'photo') { O.depth = cam.photoMaxDepth(O); O.safePassDepth = O.passDepth; O.passDepth = O.depth; O.passCount = 1; return O; }
+    if (O.op !== 'layers') O.depth = this.depthLimit(O).depth;          // never deeper than yours, nor than the bit or material allow
     if (O.op === 'vcarve') {
       // no deeper than the V-bit's point; each line is cut in passes no deeper than the safe depth
       O.depth = Math.min(Math.abs(+O.depth || 0), cam.vbitConeDepth(O.tool)); O.safePassDepth = O.passDepth;
@@ -612,7 +644,7 @@ export class RouterWorkspace {
     }
     if (O.op === 'layers') {
       // every colour to its own depth, each band in equal passes no deeper than the safe depth
-      const colors = this.src?.layers?.colors || [], d = colors.map((c, i) => Math.abs(+O.layerDepths[i] || 0));
+      const colors = this.src?.layers?.colors || [], d = colors.map((c, i) => this.depthLimit(O, Math.abs(+O.layerDepths[i] || 0)).depth);
       const steps = [...new Set(d.filter(v => v > 0))].sort((a, b) => a - b);
       O.depth = steps.length ? steps[steps.length - 1] : 0; O.safePassDepth = O.passDepth;
       O.passCount = steps.reduce((n, v, k) => n + Math.max(1, Math.ceil((v - (steps[k - 1] || 0)) / (+O.passDepth || 1) - 1e-9)), 0);
@@ -678,6 +710,7 @@ export class RouterWorkspace {
   }
   onSize(k, v) {
     const O = this.O, a = this.src ? this.src.aspect : O.width / O.height;
+    if (k === 'depth') { O.depth = Math.abs(+O.depth || 0); const kind = this.depthKind(); if (kind) (O.myDepth || (O.myDepth = {}))[kind] = O.depth; }
     if (O.lockAspect && a) { if (k === 'width') O.height = +(v / a).toFixed(3); else if (k === 'height') O.width = +(v * a).toFixed(3); }
     if (k === 'width' || k === 'height') this.clampPlacement();
     this.changed();
@@ -688,7 +721,11 @@ export class RouterWorkspace {
     if (k === 'stockW' && O.stockW > W) { O.stockW = W; toast(`The work area is ${W} × ${H} mm, so the width is limited to ${W} mm.`, 'warn', 5000); }
     if (k === 'stockH' && O.stockH > H) { O.stockH = H; toast(`The work area is ${W} × ${H} mm, so the length is limited to ${H} mm.`, 'warn', 5000); }
     if (k === 'thickness' && O.thickness > Zt - 10) toast(`Check the clearance: ${fmtNum(O.thickness, 1)} mm is thick for ${Zt} mm of Z travel.`, 'warn', 5000);
-    if (k === 'thickness' && (O.op === 'outside' || O.op === 'inside')) O.depth = Math.round((+O.thickness + 0.3) * 10) / 10;
+    // cut-outs go just through the material, unless you set their depth yourself
+    if (k === 'thickness' && this.depthKind() === 'cut') {
+      if (!(O.myDepth?.cut > 0)) O.depth = Math.round((+O.thickness + 0.3) * 10) / 10;
+      else if (O.myDepth.cut < +O.thickness) toast(`Your cut-out depth is ${fmtNum(O.myDepth.cut, 2)} mm, less than the ${fmtNum(+O.thickness, 2)} mm material: it will not cut all the way through. Change the depth under Size and depth if it should.`, 'warn', 8000);
+    }
     if (k === 'stockW' || k === 'stockH') { this.clampPlacement(); this.firstView = true; }
   }
   /** Small map of the work area with the material at the front-left corner and the design on it. */
@@ -848,6 +885,8 @@ export class RouterWorkspace {
     const was = this.src?.textOpts;
     const T = { text: '', font: '', size: 30, bold: false, italic: false, align: 'center', spacing: 0, lineHeight: 1.3, ...loadJSON('routerText', {}), ...(was || {}) };
     if (!was) T.text = T.text || '';
+    // your carving depth: the same number as under Size and depth (a change in either place is the same change)
+    T.depth = this.O.myDepth?.carve > 0 ? this.O.myDepth.carve : this.depthKind() === 'carve' && Math.abs(+this.O.depth) > 0 ? Math.abs(+this.O.depth) : 1.5;
     if (!fontFamilies().ttf.includes(T.font) && !fontFamilies().hershey.includes(T.font)) T.font = pickDefault();
     const ta = h('textarea', { rows: 3, class: 'text-input', autofocus: true, placeholder: 'Type the words to carve' }, T.text);
     // which typed letters the font does not have (decorative fonts often lack some)
@@ -877,6 +916,8 @@ export class RouterWorkspace {
       { key: 'align', label: 'Lines of text', type: 'select', options: { left: 'Left', center: 'Centred', right: 'Right' } },
       { key: 'spacing', label: 'Extra space between letters', type: 'len' },
       { key: 'lineHeight', label: 'Line spacing (× letter height)', type: 'number', min: 0.5, step: 0.1 },
+      { key: 'depth', label: 'Carving depth (deepest point)', type: 'len', min: 0.1, help: 'How deep the deepest part of the letters is cut. Beaver never cuts deeper than this, and never changes it; only you do.' },
+      { type: 'note', label: o => this.textDepthNote(o), warn: o => /^⚠/.test(this.textDepthNote(o)) },
       { type: 'note', label: o => isSingleLine(o.font) ? 'A single-line font is engraved along one line per stroke (Outline trace). For carved letters choose an outline font.' : 'The letters are carved Hand carved: each stroke cut in with sloping walls meeting in a sharp crease, like carved lettering. Script fonts with joined letters work too.' },
     ];
     let f = form(schema, T, { prefs: this.app.prefs, onChange: () => { f.refresh(); checkLetters(); } });
@@ -944,24 +985,36 @@ export class RouterWorkspace {
       // carved lettering: 3D cut, Hand carved, with the V-bit; a single-line font is engraved along its lines
       if (single) { if (O.op !== 'outline') this.setQuick('outline'); }
       else {
-        const was = O.tool;
         if (cam.reliefStyle(O) !== 'carved') this.setStyleQuiet('carved');
         if (O.op !== 'relief') this.setQuick(this.quickKey() === 'hires' ? 'hires' : 'q3d');
-        else { this.pickQuickBit(this.quickKey() || 'q3d'); this.fitDepth(was); }
+        else this.pickQuickBit(this.quickKey() || 'q3d');
       }
+      // your depth, exactly as typed: it is also the carving depth under Size and depth
+      const want = Math.max(0.01, Math.abs(+T.depth || 0) || 1.5);
+      O.depth = want; (O.myDepth || (O.myDepth = {})).carve = want;
+      const d = this.depthLimit(O);
       this.useSource(src, {});
       if (check.missing?.length) toast(`${T.font} has no ${check.missing.map(c => '“' + c + '”').join(' ')}: left out of the text.`, 'warn', 9000);
-      toast(single ? 'The text is engraved along its lines with Outline trace.' : 'The text is carved Hand carved: each letter cut in with sloping walls meeting in a sharp crease, like carved lettering. The depth sets how deep the widest stroke goes.', 'info', 9000);
+      toast((single ? 'The text is engraved along its lines with Outline trace' : 'The text is carved Hand carved: each letter cut in with sloping walls meeting in a sharp crease, like carved lettering')
+        + (d.limited ? `. ⚠ It carves ${fmtNum(d.depth, 2)} mm deep, not your ${fmtNum(d.want, 2)} mm: ${d.why}. ${d.fix}` : `, ${fmtNum(d.depth, 2)} mm deep at the deepest point, as you set.`), d.limited ? 'warn' : 'info', 10000);
     } catch (e) {
       console.error(e);
       alertDialog('Could not make the text', e.message || String(e));
     }
   }
   /** Choose a 3D style without making the toolpaths yet (they follow when the picture is in place). */
-  setStyleQuiet(style) {
-    const O = this.O, wasCarved = cam.reliefStyle(O) === 'carved';
-    O.reliefStyle = style;
-    if (style === 'carved' && !wasCarved && Math.abs(+O.depth || 0) < 3) { const m = cam.MATERIALS[O.material] || {}; O.depth = m.maxDepth ? Math.min(3, m.maxDepth) : 3; }
+  setStyleQuiet(style) { this.O.reliefStyle = style; }
+  /** Under the depth in the Text window: the bit the text will be carved with, and what it does with your depth. */
+  textDepthNote(o) {
+    const O = this.O, single = isSingleLine(o.font), q = single ? 'outline' : 'q3d';
+    const ids = Array.isArray(QUICK_BITS[q]) ? QUICK_BITS[q] : QUICK_BITS[q].carved;
+    const keep = (cam.MATERIALS[O.material] || {}).needs || (O.bitManual && ids.includes(O.bit));
+    const tool = keep ? O.tool : cam.toolFromPreset(ids[0], O.bitSizes || {});
+    if (!tool) return '';
+    const name = cam.TOOL_PRESETS.find(t => t.id === (keep ? O.bit : ids[0]))?.name || cam.toolLabel(tool);
+    const d = this.depthLimit({ ...O, op: single ? 'outline' : 'relief', tool }, Math.abs(+o.depth || 0));
+    return d.limited ? `⚠ With the ${name} this carves ${fmtNum(d.depth, 2)} mm deep, not your ${fmtNum(d.want, 2)} mm: ${d.why}. ${d.fix}`.trim()
+      : `Carved with the ${name}, exactly ${fmtNum(d.want, 2)} mm deep at the deepest point, never deeper. This is the same Carving depth as under Size and depth.`;
   }
   /** Your own cut-out shape, from a picture or a drawing: Beaver traces its outline. */
   async pickCutShape() {

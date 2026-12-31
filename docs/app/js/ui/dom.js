@@ -136,7 +136,12 @@ export function form(schema, obj, opts = {}) {
     const fire = v => { setPath(obj, f.key, v); opts.onChange && opts.onChange(f.key, v, obj); rows.forEach(r => r.vis && r.vis()); };
     switch (f.type) {
       case 'heading': row = h('div', { class: 'form-heading' }, f.label); break;
-      case 'note': row = h('div', { class: 'form-note' + (f.warn ? ' warn' : '') }, typeof f.label === 'function' ? f.label(obj) : f.label); refresh = () => { if (typeof f.label === 'function') row.textContent = f.label(obj); }; break;
+      case 'note': {
+        const warn = () => !!(typeof f.warn === 'function' ? f.warn(obj) : f.warn);
+        row = h('div', { class: 'form-note' + (warn() ? ' warn' : '') }, typeof f.label === 'function' ? f.label(obj) : f.label);
+        refresh = () => { if (typeof f.label === 'function') row.textContent = f.label(obj); row.classList.toggle('warn', warn()); };
+        break;
+      }
       case 'button': row = h('div', { class: 'field' }, h('span'), h('button', { class: 'btn', type: 'button', onclick: () => f.onClick(obj, root) }, f.label)); break;
       case 'check': {
         input = h('input', { type: 'checkbox' });

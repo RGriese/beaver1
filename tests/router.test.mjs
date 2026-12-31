@@ -943,15 +943,16 @@ test('lift heights: 5 mm between cuts, 1 mm over short uncut stretches, 10 mm wh
   }
 });
 
-test('hand carved: V walls meeting in a crease down each stroke, fitted to the depth, never steeper than the V-bit, shank clear', async () => {
+test('hand carved: V walls meeting in a crease down each stroke, fitted to the depth, never steeper than the V-bit, never deeper than its V', async () => {
   // the walls: the widest stroke reaches the depth, unless the bit needs wider walls
   const v60 = { type: 'vbit', dia: 1.7, angle: 60, tip: 0 }, v606 = { type: 'vbit', dia: 6, angle: 60, tip: 0 }, v90 = { type: 'vbit', dia: 6, angle: 90, tip: 0 };
   let w = cam.carvedWalls(5, 3, v606); assert.equal(w.limit, 'depth'); assert.ok(Math.abs(w.crease - 3) < 1e-9 && Math.abs(w.tan - 5 / 3) < 1e-9);
   w = cam.carvedWalls(2, 3, v90); assert.equal(w.limit, 'bit'); assert.ok(Math.abs(w.angle - 90) < 1e-6 && Math.abs(w.crease - 2) < 1e-9, 'walls no steeper than the 90° V');
-  w = cam.carvedWalls(2, 3, v60); assert.equal(w.limit, 'shank');
-  const cone = cam.vbitConeDepth(v60), Rs = cam.shankRadius(v60);
-  assert.ok(w.tan >= Rs / cone - 1e-9 && w.crease > cone, `deeper than the V (${w.crease.toFixed(2)} mm), with walls the 1/8" shank clears`);
-  w = cam.carvedWalls(1.2, 3, v60); assert.ok(Math.abs(w.crease - cone) < 1e-9, 'a stroke narrower than the shank: the crease stops at the end of the V');
+  const cone = cam.vbitConeDepth(v60);
+  w = cam.carvedWalls(2, 3, v60); assert.equal(w.limit, 'vlength');
+  assert.ok(Math.abs(w.crease - cone) < 1e-9 && Math.abs(w.depth - cone) < 1e-9, `3 mm asked of a 1.7 mm V-bit: held to its ${cone.toFixed(2)} mm V (${w.crease.toFixed(2)})`);
+  w = cam.carvedWalls(0.5, 3, v60); assert.equal(w.limit, 'bit'); assert.ok(w.crease < cone, 'a thin stroke: walls at the V, shallower still');
+  w = cam.carvedWalls(2, 1, v60); assert.equal(w.limit, 'depth'); assert.ok(Math.abs(w.crease - 1) < 1e-9, 'a depth inside the V is used as it is');
   // a bar 4 mm wide and a square 10 mm wide, typed as shapes: walls rise from every edge to a crease down the middle
   const rect = (x0, y0, x1, y1) => ({ closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
   const O = job({ op: 'relief', reliefStyle: 'carved', width: 60, height: 30, depth: 3, passDepth: 1, tool: v606 });
@@ -966,12 +967,18 @@ test('hand carved: V walls meeting in a crease down each stroke, fitted to the d
   }
   assert.ok(at(30, 5) === 0 && at(46.5, 15) === 0, 'nothing cut outside the shapes');
   assert.ok(Math.abs(T.reduce((a, b) => Math.min(a, b), 0) + 3) < 0.01, 'the square reaches the depth, and nothing goes deeper');
-  // the carving: never deeper than the depth, the V-bit allowed past its V without the "too deep" warning
+  // the carving: never deeper than the depth
   const r = await cam.buildRouterJob(src, O, device, { name: 'carved' });
   checkProgram(r.gcode, O);
   assert.ok(r.carved && r.chains.length > 0);
+  // the small V-bit with 3 mm asked: the carving and the G-code stop at the end of its V, and Beaver says so
   const deep = job({ ...O, tool: v60 });
-  assert.ok(!cam.checkCutting(deep, device).some(c => /point is only/.test(c.msg)), 'no "deeper than the V" warning for hand carved');
+  const Sd = await cam.reliefSurface(src, deep);
+  assert.ok(Sd.T.reduce((a, b) => Math.min(a, b), 0) >= -cone - 1e-6, 'the surface stays within the V');
+  const rd = await cam.buildRouterJob(src, deep, device, { name: 'carved-v60' });
+  const gz = rd.gcode.split('\n').map(l => /^G[01].*Z(-?[\d.]+)/.exec(l)).filter(Boolean).map(m => +m[1]);
+  assert.ok(gz.reduce((a, b) => Math.min(a, b), 0) >= -cone - 0.002, `G-code no deeper than the V: ${gz.reduce((a, b) => Math.min(a, b), 0)}`);
+  assert.ok(cam.checkCutting(deep, device).some(c => /Hand carved stops at/.test(c.msg)), 'says the carving stops at the end of the V');
   assert.ok(cam.checkCutting({ ...deep, reliefStyle: 'normal' }, device).some(c => /point is only/.test(c.msg)), 'still warned in other styles');
   // a picture of the same shapes (black on white) gives the same carving, to within a grid cell
   const pw = 600, ph = 300, gray = new Float32Array(pw * ph).fill(1);
