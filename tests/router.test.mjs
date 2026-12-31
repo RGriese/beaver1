@@ -333,7 +333,7 @@ test('a refused line: harmless defaults are skipped, anything else stops with th
     assert.ok(!info.aborted, 'completed: ' + info.reason);
   }
   { // firmware that refuses the dwell: stop, and say exactly what happened (not "Stopped by user")
-    const { info } = await run(/^G4 /);
+    const { info } = await run(/^G4\s*P/);
     assert.ok(info.aborted);
     assert.doesNotMatch(info.reason, /by user/);
     assert.match(info.reason, /rejected line \d+ of \d+: G4 P/);
@@ -342,7 +342,7 @@ test('a refused line: harmless defaults are skipped, anything else stops with th
   }
   { // the stop after a refused line holds the motion first: no 'reset while in motion' alarm, zero kept
     // the first cutting move is refused while the rapid to the start point is still moving
-    const { sim, ctl } = await connect({ speed: 1, reject: /^G1 / });
+    const { sim, ctl } = await connect({ speed: 1, reject: /^G1(?!\d)/ });
     ctl.jog(100, 100, -10, 5000); await settle(ctl); ctl.zero('XYZ'); await settle(ctl);
     const wco = { ...sim.wco }, alarms = [];
     const emit = sim.emit.bind(sim); sim.emit = t => { if (/ALARM/.test(t)) alarms.push(t.trim()); return emit(t); };
@@ -376,7 +376,7 @@ test('spindle modes: M3 S…, plain M3, or switched by hand; opened files are ad
   assert.equal(cam.adaptSpindle(file, 'hand'), 'G21\nG4 P2\nG1 X10 F600\nM30\n');
   assert.ok(cam.isSpindleLine('M3 S675') && cam.isSpindleLine('M3') && cam.isSpindleLine('S500 M3') && !cam.isSpindleLine('G1 X1 M3'));
   // a controller that refuses "M3 S…": the job stops on line 6 before any cut; plain M3 then runs to the end
-  for (const [mode, reject] of [['onoff', /^M3 S/], ['hand', /^M[35]\b/]]) {
+  for (const [mode, reject] of [['onoff', /^M3\s*S/], ['hand', /^M[35](?!\d)/]]) {
     const { sim, ctl } = await connect({ speed: 300, reject });
     try {
       const run = async gcode => { const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true })); ctl.startJob(gcode, { name: 'p', stopOnError: true }); return done; };
@@ -985,4 +985,34 @@ test('hand carved: V walls meeting in a crease down each stroke, fitted to the d
   for (let j = 0; j < ph; j++) for (let i = 0; i < pw; i++) { const x = (i + 0.5) / 10, y = 30 - (j + 0.5) / 10; if ((x > 5 && x < 45 && y > 8 && y < 12) || (x > 48 && x < 58 && y > 10 && y < 20)) gray[j * pw + i] = 0; }
   const P = await cam.reliefSurface({ kind: 'image', gray, w: pw, h: ph, aspect: 2 }, O);
   assert.ok(Math.abs(P.carved.width - 10) < 0.25 && Math.abs(P.T[Math.round(10 / P.dy) * P.cols + Math.round(25 / P.dx)] - at(25, 10)) < 0.15, 'a picture carves like the drawing');
+});
+
+test('lift between cuts: exactly as set, not held to the safe height', () => {
+  const O = job({ op: 'outline', depth: 1, safeZ: 5, tool: cam.toolFromPreset('v60') });
+  const chains = [{ pts: [[0, 0, -1], [10, 0, -1]] }, { pts: [[50, 50, -1], [60, 50, -1]] }];
+  const lifts = d => cam.routerGcode(chains, O, { ...device, ...d }).text.split('\n').filter(l => /^G1 Z\d/.test(l) && +l.split('Z')[1].split(' ')[0] >= 2).map(l => +l.split('Z')[1].split(' ')[0]);
+  assert.deepEqual(lifts({ hopZ: 5, endLift: 10 }), [5, 5, 10], '5 mm lifts, 10 mm at the end');
+  assert.deepEqual(lifts({ hopZ: 12, endLift: 10 }), [12, 12, 12], '12 mm set: 12 mm lifts (it was held to the 5 mm safe height), and the end lift never lower');
+  assert.deepEqual(lifts({ hopZ: 2, endLift: 10 }), [5, 2, 10], 'a low lift: the start still at the safe height');
+});
+
+test('streaming to GRBL: lines sent without spaces, errors show the line as written, waits for moves counted', async () => {
+  const O = job({ op: 'pocket', depth: 1, passDepth: 1, tool: { type: 'flat', dia: 3.175 } });
+  const r = await cam.buildRouterJob({ polys: [{ closed: true, pts: [[5, 5], [25, 5], [25, 20], [5, 20]] }] }, O, device, { name: 'p' });
+  const { sim, ctl } = await connect({ speed: 20 });
+  const got = []; const exec = sim.execLine.bind(sim); sim.execLine = l => { got.push(l); return exec(l); };
+  ctl.jog(50, 50, -10, 5000); await settle(ctl); ctl.zero('XYZ'); await settle(ctl);
+  got.length = 0;
+  const done = new Promise(res => ctl.addEventListener('jobdone', e => res(e.detail), { once: true }));
+  ctl.startJob(r.gcode, { name: 'p' });
+  try {
+    const info = await done;
+    assert.ok(!info.aborted, 'finished');
+    const moves = got.filter(l => /^G[01]/.test(l));
+    assert.ok(moves.length > 10 && moves.every(l => !/\s/.test(l)), 'every line sent without spaces');
+    assert.equal(sim.log.overflow, 0, "GRBL's buffer never overfilled");
+    assert.ok(Number.isInteger(info.waits), 'waits counted');
+    const cut = moves.filter(l => /Z-/.test(l));
+    assert.ok(cut.length > 0 && cut.every(l => /^G1(X|Y|Z)/.test(l)), 'cutting moves arrive whole');
+  } finally { await ctl.disconnect(); }
 });

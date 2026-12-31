@@ -1397,7 +1397,9 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   // for the rest of the job. So Z never goes down faster than the plunge speed, lifts and lowers run at the
   // lift speed (not as rapids), and between cuts the bit lifts only a little above the material.
   const zLift = Math.max(10, +device.zLiftFeed || ZLIFT_FEED);
-  const hop = Math.min(safe, Math.max(0.5, +device.hopZ || HOP_Z));
+  // your lift between cuts, exactly as set (it used to be held down to the safe height, so raising it did nothing);
+  // at the start the bit goes to the higher of the two
+  const hop = Math.max(0.5, +device.hopZ || HOP_Z), start = Math.max(safe, hop);
   const maxRpm = +device.spindleMaxRpm || 12000, sMax = +device.sMax || 1000;
   const rpm = Math.max(0, +O.rpm || 0);
   const S = Math.round(Math.min(1, rpm / maxRpm) * sMax);
@@ -1417,10 +1419,10 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
   const mode = spindleMode(device);
   if (mode === 'hand') L.push(`(Spindle: switch it on by hand before starting, ${Math.round(rpm)} rpm)`);
   L.push('G21', 'G90', 'G17', 'G94');
-  L.push(`G1 Z${fmt(safe)} F${Math.round(zLift)}`);
+  L.push(`G1 Z${fmt(start)} F${Math.round(zLift)}`);
   if (rpm > 0 && mode !== 'hand') { L.push(...spindleOnLines(mode, S)); if (+O.spinup > 0) L.push(`G4 P${fmt(+O.spinup)}`); }
   const r3 = v => Math.round(v * 1000) / 1000;            // as written to the file
-  let cx = null, cy = null, cz = r3(safe), lastF = zLift;
+  let cx = null, cy = null, cz = r3(start), lastF = zLift;
   const zTo = (z, f) => {                                  // a Z-only move at a set speed
     if (Math.abs(z - cz) < 1e-6) return;
     let s = `G1 Z${fmt(z)}`; if (f !== lastF) { s += ` F${Math.round(f)}`; lastF = f; }
@@ -1451,7 +1453,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
     const p0 = ch.pts[0], x0 = p0[0] + ox, y0 = p0[1] + oy;
     if (!ch.continue || cx === null) {
       // first move: from the safe height; later ones: lift just clear of the material, at the lift speed
-      const up = cx === null ? safe : Math.max(hop, p0[2]);
+      const up = cx === null ? start : Math.max(hop, p0[2]);
       if (cz < up - 1e-6) zTo(up, zLift);
       L.push(`G0 X${fmt(x0)} Y${fmt(y0)}`); cx = r3(x0); cy = r3(y0);
       const ap = Math.max(p0[2], Math.min(cz, ch.approach ?? 1));
@@ -1462,7 +1464,7 @@ export function routerGcode(chains, O, device = {}, meta = {}) {
     for (let k = 1; k < ch.pts.length; k++) g1(ch.pts[k][0] + ox, ch.pts[k][1] + oy, ch.pts[k][2]);
   }
   // finished: straight up clear of the work (6 mm) before the head moves anywhere
-  const done = endLift(device, safe);
+  const done = endLift(device, start);
   if (cz < done - 1e-6) zTo(done, zLift);
   if (rpm > 0 && mode !== 'hand') L.push('M5');
   if (device.returnToOrigin !== false) L.push('G0 X0 Y0');

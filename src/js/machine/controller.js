@@ -227,7 +227,13 @@ export class Controller extends EventTarget {
     else if (fields.F) this.feed = +fields.F;
     this.pins = fields.Pn || '';
     if (fields.Ov) { const [f, r, sp] = fields.Ov.split(',').map(Number); this.ov = { feed: f, rapid: r, spindle: sp }; }
+    const was = this.state;
     [this.state, this.subState = ''] = state.split(':');
+    // the machine ran out of moves in the middle of a job and stopped to wait for the next ones
+    const j = this.job;
+    // (not a pause it was told to make: a dwell or the spindle starting also show as Idle)
+    if (j && !j.done && !j.paused && j.acked > 30 && j.acked < j.total && was === 'Run' && this.state === 'Idle'
+      && !this.inflight.some(it => it.job && /^(G4|M\d)/.test(it.line))) j.waits = (j.waits || 0) + 1;
     this.statusSeq = (this.statusSeq || 0) + 1;
     if (this.state === 'Hold' && this.job?.pausing && !this.job.spindleStopped && this.fw.jog && this.needsSpindleStop()) {
       // GRBL 1.1 in M3/spindle mode keeps the laser lit during a feed hold — switch it off
@@ -266,7 +272,7 @@ export class Controller extends EventTarget {
       if (it.job) {
         this.job.sent++;
         // safe pause point: stop after a laser-off command has been sent
-        if (this.job.pauseAtSafe && /^(M5|M2|G0)\b/.test(it.line)) { this.job.paused = true; this.job.pauseAtSafe = false; this.emit('job', this.jobInfo()); break; }
+        if (this.job.pauseAtSafe && /^(M5|M2|G0)(?!\d)/.test(it.line)) { this.job.paused = true; this.job.pauseAtSafe = false; this.emit('job', this.jobInfo()); break; }
       }
     }
   }
@@ -278,13 +284,13 @@ export class Controller extends EventTarget {
     if (it.job && this.job) {
       this.job.acked++;
       if (!ok) {
-        const n = this.job.acked, err = { n, line: it.line, error };
+        const n = this.job.acked, shown = it.text || it.line, err = { n, line: shown, error };
         this.job.errors.push(err);
         if (/^G(17|94)$/.test(it.line.replace(/\s+/g, ''))) {
           // only restates a power-on default (XY plane, mm per minute): safe to carry on without it
-          this.log('sys', `The controller did not accept "${it.line}" (${error}). It only sets a default, so the job carries on.`);
+          this.log('sys', `The controller did not accept "${shown}" (${error}). It only sets a default, so the job carries on.`);
         } else if (this.job.stopOnError) {
-          this.stopJob(`The machine rejected line ${n} of ${this.job.total}: ${it.line} (${error})`, err);
+          this.stopJob(`The machine rejected line ${n} of ${this.job.total}: ${shown} (${error})`, err);
           return;
         }
       }
@@ -325,15 +331,18 @@ export class Controller extends EventTarget {
   // ------------------------------------------------------------ jobs
   jobInfo() {
     const j = this.job; if (!j) return null;
-    return { name: j.name, total: j.total, sent: j.sent, acked: j.acked, paused: j.paused || j.pauseAtSafe, errors: j.errors.length, elapsed: (performance.now() - j.started) / 1000 - j.pausedTime, done: j.done, estimate: j.estimate };
+    return { name: j.name, total: j.total, sent: j.sent, acked: j.acked, paused: j.paused || j.pauseAtSafe, errors: j.errors.length, waits: j.waits || 0, elapsed: (performance.now() - j.started) / 1000 - j.pausedTime, done: j.done, estimate: j.estimate };
   }
   startJob(gcodeText, { name = 'job', estimate = 0, stopOnError = false } = {}) {
     if (!this.transport) throw new Error('Not connected');
     if (this.job) throw new Error('A job is already running');
     if (this.state === 'Alarm') throw new Error('Machine is in ALARM state. Unlock ($X) or home first.');
     const lines = cleanGcodeLines(gcodeText);
-    this.job = { name, total: lines.length, sent: 0, acked: 0, errors: [], started: performance.now(), pausedTime: 0, paused: false, estimate, stopOnError };
-    for (const line of lines) this.queue.push({ line, job: true });
+    this.job = { name, total: lines.length, sent: 0, acked: 0, errors: [], started: performance.now(), pausedTime: 0, paused: false, estimate, stopOnError, waits: 0 };
+    // GRBL ignores spaces: sent without them, about a fifth more moves fit in its 128-byte buffer, so a detailed
+    // carving (thousands of tiny moves) keeps the machine fed and it does not stop to wait for the next move
+    const compact = this.fw.type === 'grbl';
+    for (const text of lines) this.queue.push({ line: compact ? text.replace(/\s+/g, '') : text, text, job: true });
     this.emit('job', this.jobInfo());
     this.emit('jobstart', this.jobInfo());
     this.pump();

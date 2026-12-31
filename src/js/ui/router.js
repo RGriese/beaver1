@@ -1355,6 +1355,7 @@ export class RouterWorkspace {
       if (this.job && !this.job.fromFile) this.copies = (this.copies || 0) + 1;
       const n = this.copies || 1, first = twoBits ? this.job.parts[0] : null;
       const nextCopy = twoBits ? ` For copy ${n + 1}: put in the next piece of material, put the ${cam.toolLabel(first.tool)} back in, set Z zero and click Carve layer 1.` : ` For copy ${n + 1}: put in the next piece of material and click Carve.`;
+      this.explainWaits(info);
       toast(`${this.job && !this.job.fromFile ? `Copy ${n} finished` : 'Carving finished'} in ${formatDuration(info.elapsed)}${cam.spindleMode(this.device) === 'hand' ? '. Switch the spindle off' : ''}${back ? '. The head is going back to where it started.' + (this.job && !this.job.fromFile ? nextCopy : ' Click Carve to run it again.') : '.'}`, 'ok', 12000);
       this.renderStack();
     }
@@ -1541,7 +1542,43 @@ export class RouterWorkspace {
       this.rewriteGcode();
       toast(`The controller's top spindle value is S${s30} ($30). Beaver now uses it for spindle speeds.`, 'info', 7000);
     }
+    if (!(ctl.transport instanceof SimulatorTransport)) this.checkMotorHold();   // a real machine: the simulator has nothing to save
     if (+st[32] === 1 && cam.spindleMode(this.device) !== 'hand') toast('Laser mode is on in the controller ($32=1): a spindle then only turns during cutting moves. Click Spindle test (in the Spindle panel) to check and fix it.', 'warn', 12000);
+  }
+  /**
+   * GRBL switches the motors off whenever the machine comes to a stop ($1, 25 ms out of the box): at a pause, and
+   * every time a detailed carving's stream of tiny moves runs dry for a moment. Each time the Z motor lets go, the
+   * weight of the spindle can let the head slip a little lower, and the machine does not know: the rest of the carving
+   * is that much deeper, which shows as a step. $1=255 keeps the motors holding all the time.
+   */
+  async checkMotorHold(ask = true) {
+    const ctl = this.app.ctl, st = ctl.fw?.settings || {};
+    if (ctl.fw?.type !== 'grbl' || st[1] === undefined) return null;
+    const hold = +st[1] === 255;
+    if (hold || !ask || this.motorHoldAsked) return hold;
+    this.motorHoldAsked = true;
+    const yes = await confirmDialog('Keep the motors holding?',
+      `Your machine switches its motors off ${+st[1] === 0 ? 'the moment' : `${+st[1]} ms after`} it stops ($1=${st[1]}). That happens at every pause, and many times in a detailed carving when the machine waits a moment for the next moves. Each time the Z motor lets go, the weight of the spindle can let the head slip a little lower without the machine knowing, so the rest of the carving goes deeper and leaves a step.\n\nBeaver can set $1=255 so the motors always hold their position (they stay a little warm while switched on). This is saved in the machine.`,
+      'Keep them holding ($1=255)');
+    if (!yes) { toast('Motors left as they are. You can change this later: send $1=255 in the console.', 'info', 7000); return false; }
+    return this.setMotorHold();
+  }
+  async setMotorHold() {
+    const ctl = this.app.ctl;
+    if (!ctl.canAct()) { toast('Finish or stop the carve first, then try again.', 'warn'); return false; }
+    const r = await ctl.sendLine('$1=255');
+    await ctl.request('$$', 4000, { silent: true }).catch(() => null);
+    const ok = r.ok && +ctl.fw.settings[1] === 255;
+    toast(ok ? 'Done: the motors now hold their position all the time ($1=255).' : `The machine did not take $1=255${r.error ? ` (${r.error})` : ''}. Send it in the console when the machine is idle.`, ok ? 'ok' : 'warn', 8000);
+    return ok;
+  }
+  /** The machine ran out of moves during the carve and stopped to wait: harmless when the motors hold, a cause of steps when they let go. */
+  explainWaits(info) {
+    const n = +info?.waits || 0, st = this.app.ctl.fw?.settings || {};
+    if (!n) return;
+    const lets = st[1] !== undefined && +st[1] !== 255;
+    this.app.ctl.log?.('sys', `During the carve the machine stopped ${n} time${n > 1 ? 's' : ''} to wait for the next moves.`);
+    if (lets) alertDialog('The machine waited for moves', `During this carve the machine stopped ${n} time${n > 1 ? 's' : ''} for a moment to wait for the next moves, and with $1=${st[1]} its motors let go each time. If the carving has steps (the head going lower part way through), this is the likely cause. Set $1=255 so the motors always hold (Beaver asks when you connect), and close other programs while carving so the computer keeps up.`);
   }
   /** Try each way of starting a spindle, ask whether it turns, and keep the one that works. */
   async spindleTest() {
@@ -1630,8 +1667,10 @@ export class RouterWorkspace {
       { key: 'returnToStart', label: 'Go back to the start position after a carve (ready to carve again)', type: 'check' },
       { key: 'returnToOrigin', label: 'End saved programs at X0 Y0', type: 'check' },
       { type: 'heading', label: 'Z axis (keeps the depth exact)' },
+      { type: 'note', label: () => { const st = this.app.ctl.fw?.settings || {}; return this.app.ctl.fw?.type !== 'grbl' || st[1] === undefined ? 'Motors holding ($1): connect the machine to check.' : +st[1] === 255 ? 'Motors holding ($1=255): the motors keep their position all the time, so the head cannot slip lower.' : `⚠ Motors let go when the machine stops ($1=${st[1]}): the head can slip a little lower at each stop, which leaves steps in a carving.`; }, warn: () => { const st = this.app.ctl.fw?.settings || {}; return st[1] !== undefined && +st[1] !== 255; } },
+      { type: 'button', label: 'Keep the motors holding ($1=255)', onClick: async (o, root) => { await this.setMotorHold(); root.refresh?.(); }, show: () => { const st = this.app.ctl.fw?.settings || {}; return this.app.ctl.fw?.type === 'grbl' && st[1] !== undefined && +st[1] !== 255; } },
       { key: 'zLiftFeed', label: 'Lift and lower speed', type: 'speed', min: 10, help: 'Every Z move between cuts runs at this speed instead of full speed, so the Z motor does not slip and leave the bit deeper.' },
-      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut (5 mm unless you change it). Raise it if the bit catches clamps or a board that is not flat; each lift costs a little time. The safe height is used at the start.' },
+      { key: 'hopZ', label: 'Lift between cuts', type: 'len', min: 0.5, help: 'How high above the material the bit lifts to move to the next cut (5 mm unless you change it). Beaver lifts exactly this high. Raise it if the bit catches clamps or a board that is not flat; each lift costs a little time. At the start the bit goes to the higher of this and the safe height.' },
       { key: 'rideZ', label: 'Clearance over uncut wood', type: 'len', min: 0.1, max: 5, help: 'While carving in lines, the bit skips short stretches that stay uncut (white parts of a picture) by riding this far above the wood instead of lifting all the way (1 mm unless you change it). Raise it if the bit marks the surface there; lower it to save a little time.' },
       { key: 'endLift', label: 'Lift when finished', type: 'len', min: 1, help: 'When a carve is done, the bit goes straight up this high above the material (10 mm unless you change it) before the head moves back to the start.' },
       { type: 'heading', label: 'Speeds (for time estimates)' },
